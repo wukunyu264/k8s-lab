@@ -1,0 +1,17 @@
+# A throwaway kind cluster for the K8s Lab sandbox.
+#
+#   kind create cluster --name k8slab --config sandbox/kind-cluster.yaml
+#
+# No GPU nodes: the sandbox is for feeling a *real* cluster (real scheduling,
+# real rollouts, real API errors), not for reproducing the GPU labs. Everything
+# here runs on CPU and costs nothing.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: k8slab
+nodes:
+  - role: control-plane
+  - role: worker
+  - role: worker
+networking:
+  apiServerAddress: '127.0.0.1'
+  apiServerPort: 6443

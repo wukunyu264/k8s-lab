@@ -1,0 +1,28 @@
+{
+  "name": "k8s-lab",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Learn Kubernetes by doing - interactive bilingual lab with a browser-native mini cluster simulator",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --port 4173",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/test-sim.mjs",
+    "test:ui": "node test/ui.mjs",
+    "verify": "npm run typecheck && npm run build && npm run test && npm run test:sandbox",
+    "sandbox": "node sandbox/server.mjs",
+    "sandbox:check": "node sandbox/check.mjs",
+    "test:sandbox": "node test/sandbox.test.mjs"
+  },
+  "dependencies": {
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.1",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7"
+  }
+}

@@ -1,8 +1,9 @@
-import { MANIFESTS, findManifest, manifestPaths, manifestYaml } from './manifests'
+import { GATEWAY_CLASS, MANIFESTS, findManifest, manifestPaths, manifestYaml } from './manifests'
 import { ageOf, cpuText, memText, pct } from './format'
 import { editorYaml, applyEditorYaml } from './editorStore'
 import { podIP } from './inspect'
 import { locale } from '../i18n'
+import { curlGateway, findGateway, findHttpRoute, httpRouteStatus } from './gateway'
 import {
   applyFile,
   canReach,
@@ -122,6 +123,12 @@ const RES_ALIASES: Record<string, string> = {
   ingress: 'ingress',
   ingresses: 'ingress',
   ing: 'ingress',
+  gateway: 'gateway',
+  gateways: 'gateway',
+  gatewayclass: 'gatewayclass',
+  gatewayclasses: 'gatewayclass',
+  httproute: 'httproute',
+  httproutes: 'httproute',
   certificate: 'certificate',
   certificates: 'certificate',
   cert: 'certificate',
@@ -705,6 +712,8 @@ function helpLines(): TermLine[] {
     { text: '  kubectl exec deploy/<name> -- curl https://<host><path>   # 走 Ingress' },
     { text: '  kubectl get ingress|certificate|issuer|secret' },
     { text: '  kubectl describe ingress|certificate <name>' },
+    { text: '  kubectl get gatewayclass|gateway|httproute' },
+    { text: '  kubectl describe gateway|httproute <name>' },
     { text: '  kubectl simulate certificate-expiry <cert>   (simulator only)' },
     { text: '  kubectl rollout status|history|undo deploy/<name>' },
     { text: '  kubectl set image deploy/<name> app=<image>' },
@@ -763,6 +772,21 @@ function kubectlGet(args: string[], chapter?: string): TermLine[] {
       return getEndpoints(flags)
     case 'ingress':
       return getIngresses(flags)
+    case 'gatewayclass':
+      return table(['NAME', 'CONTROLLER', 'ACCEPTED'],
+        target.names.length && !target.names.includes(GATEWAY_CLASS) ? [] : [[GATEWAY_CLASS, 'k8slab.io/gateway-controller', 'True']])
+    case 'gateway': {
+      const gateways = cluster.gateways.filter((item) => (allNamespaces(flags) || item.namespace === (nsOf(flags) ?? 'default')) &&
+        (!target.names.length || target.names.includes(item.name)))
+      return table(['NAMESPACE', 'NAME', 'CLASS', 'PROGRAMMED'], gateways.map((item) =>
+        [item.namespace, item.name, item.className, item.className === GATEWAY_CLASS ? 'True' : 'False']))
+    }
+    case 'httproute': {
+      const routes = cluster.httpRoutes.filter((item) => (allNamespaces(flags) || item.namespace === (nsOf(flags) ?? 'default')) &&
+        (!target.names.length || target.names.includes(item.name)))
+      return table(['NAMESPACE', 'NAME', 'HOSTNAMES', 'PARENT'], routes.map((item) =>
+        [item.namespace, item.name, item.hostnames.join(',') || '*', item.parent]))
+    }
     case 'certificate':
       return getCertificates(flags)
     case 'issuer':
@@ -802,6 +826,23 @@ function kubectlDescribe(args: string[], chapter?: string): TermLine[] {
       return describeQuota(name, ns)
     case 'ingress':
       return describeIngress(name, ns)
+    case 'gateway': {
+      const gateway = findGateway(name, ns)
+      if (!gateway) return [out(`Error from server (NotFound): gateways "${name}" not found`, 'err')]
+      return [kv('Name:', name), kv('Namespace:', gateway.namespace), kv('Gateway Class:', gateway.className),
+        kv('Listener:', `${gateway.listener} HTTP:${gateway.port}`), kv('Programmed:', gateway.className === GATEWAY_CLASS ? 'True' : 'False')]
+    }
+    case 'httproute': {
+      const route = findHttpRoute(name, ns)
+      if (!route) return [out(`Error from server (NotFound): httproutes "${name}" not found`, 'err')]
+      const { accepted, refsResolved } = httpRouteStatus(route)
+      recordObservation(chapter, { kind: 'gateway-inspection', route: name, namespace: route.namespace, accepted, refsResolved })
+      return [kv('Name:', name), kv('Namespace:', route.namespace), kv('Parent:', route.parent),
+        kv('Hostnames:', route.hostnames.join(', ') || '*'), kv('Match:', `${route.exact ? 'Exact' : 'PathPrefix'} ${route.path}`),
+        kv('Backend:', `${route.backend}:${route.port}`), out('Status:', 'heading'),
+        kv('Accepted:', accepted ? 'True' : 'False (no matching Gateway listener)'),
+        kv('ResolvedRefs:', refsResolved ? 'True' : 'False (BackendNotFound)')]
+    }
     case 'certificate':
       return describeCertificate(name, ns)
     default:
@@ -809,17 +850,17 @@ function kubectlDescribe(args: string[], chapter?: string): TermLine[] {
   }
 }
 
-function kubectlApply(args: string[]): TermLine[] {
+function kubectlApply(args: string[], chapter?: string): TermLine[] {
   const { flags } = parseArgs(args)
   const file = flags.f
   if (typeof file !== 'string') {
     return [out('error: must specify one of -f or -k', 'err'), out('example: kubectl apply -f tenant-a-pod.yaml', 'muted')]
   }
   if (file.replace(/^\.\//, '').toLowerCase() === 'editor.yaml') {
-    const res = applyEditorYaml()
+    const res = applyEditorYaml(chapter)
     return res.lines
   }
-  const res = applyFile(file)
+  const res = applyFile(file, chapter)
   if (!res.file) {
     return [...res.lines, out('hint: `ls` shows every sample file in this lab, `editor.yaml` is the editor tab', 'muted')]
   }
@@ -914,7 +955,7 @@ function kubectlDelete(args: string[], chapter?: string): TermLine[] {
   return lines
 }
 
-function kubectlScale(args: string[]): TermLine[] {
+function kubectlScale(args: string[], chapter?: string): TermLine[] {
   const { flags, positional } = parseArgs(args)
   const replicaRaw = flags.replicas ?? flags.r
   const replicas = Number(replicaRaw)
@@ -928,8 +969,11 @@ function kubectlScale(args: string[]): TermLine[] {
   if (resKind(kind) !== 'deployment' || !names.length) {
     return [out('error: only deployments can be scaled in this lab', 'err'), out('example: kubectl scale deploy tenant-a-web --replicas=5', 'muted')]
   }
-  const res = scaleDeployment(names[0], nsOf(flags), replicas)
+  const namespace = nsOf(flags)
+  const deployment = findDeployment(names[0], namespace)
+  const res = scaleDeployment(names[0], namespace, replicas)
   if (!res.ok) return [out(`Error from server (NotFound): ${res.error}`, 'err')]
+  if (deployment) recordObservation(chapter, { kind: 'resource-action', action: 'scale', resource: 'Deployment', name: deployment.name, namespace: deployment.namespace, value: Math.max(0, Math.floor(replicas)) })
   return [out(`deployment.apps/${names[0]} scaled`, 'ok')]
 }
 
@@ -1162,7 +1206,7 @@ function kubectlRollout(args: string[], chapter?: string): TermLine[] {
   return [out(`error: unknown rollout subcommand "${sub}"`, 'err'), out('supported: status, history, undo', 'muted')]
 }
 
-function kubectlSetImage(args: string[]): TermLine[] {
+function kubectlSetImage(args: string[], chapter?: string): TermLine[] {
   const { flags, positional } = parseArgs(args)
   const { kind, names } = targetOf(positional)
   if (resKind(kind) !== 'deployment' || names.length < 2) {
@@ -1176,8 +1220,11 @@ function kubectlSetImage(args: string[]): TermLine[] {
   if (!image || !pair.includes('=')) {
     return [out('error: the container=image pair is malformed', 'err')]
   }
-  const res = setDeploymentImage(names[0], nsOf(flags), image, `kubectl set image (${image})`)
+  const namespace = nsOf(flags)
+  const deployment = findDeployment(names[0], namespace)
+  const res = setDeploymentImage(names[0], namespace, image, `kubectl set image (${image})`)
   if (!res.ok) return [out(`Error from server (NotFound): ${res.error}`, 'err')]
+  if (deployment) recordObservation(chapter, { kind: 'resource-action', action: 'image', resource: 'Deployment', name: deployment.name, namespace: deployment.namespace, value: image })
   return [
     out(`deployment.apps/${names[0]} image updated`, 'ok'),
     out(
@@ -1239,6 +1286,14 @@ function kubectlExec(args: string[], chapter?: string): TermLine[] {
     ]
   }
   const target = command.replace(/^curl\s+/, '').trim().split(/\s+/)[0]
+  if (target.startsWith('http://') && URL.canParse(target)) {
+    const gateway = curlGateway(pod, new URL(target), chapter)
+    if (gateway) return [
+      out(`HTTP/1.1 ${gateway.status}${gateway.status === 200 ? ' OK' : ''}`, gateway.status === 200 ? 'out' : 'warn'),
+      ...(gateway.pod ? [out(`x-served-by: ${gateway.pod}`)] : []),
+      out(gateway.reason, gateway.status === 200 ? 'ok' : 'warn'),
+    ]
+  }
   const routed = curlTarget(pod, target, chapter)
   const lines: TermLine[] = [out(`Defaulted container "trainer" out of: trainer`, 'muted')]
 
@@ -1310,7 +1365,7 @@ function kubectlExec(args: string[], chapter?: string): TermLine[] {
   return lines
 }
 
-function kubectlTaint(args: string[]): TermLine[] {
+function kubectlTaint(args: string[], chapter?: string): TermLine[] {
   const { positional } = parseArgs(args)
   const [, nodeName, spec] = positional
   if (!nodeName || !spec) {
@@ -1322,10 +1377,11 @@ function kubectlTaint(args: string[]): TermLine[] {
   const res = taintNode(nodeName, spec)
   if (!res.ok) return [out(`Error from server (NotFound): ${res.error}`, 'err')]
   if (res.message?.includes('not found')) return [out(res.message, 'warn')]
+  recordObservation(chapter, { kind: 'resource-action', action: 'taint', resource: 'Node', name: nodeName, namespace: 'default', value: spec })
   return [out(`node/${nodeName} ${spec.endsWith('-') ? 'untainted' : 'tainted'}`, 'ok')]
 }
 
-function kubectlLabel(args: string[]): TermLine[] {
+function kubectlLabel(args: string[], chapter?: string): TermLine[] {
   const { positional } = parseArgs(args)
   const [, nodeName, spec] = positional
   if (!nodeName || !spec) {
@@ -1336,6 +1392,7 @@ function kubectlLabel(args: string[]): TermLine[] {
   }
   const res = labelNode(nodeName, spec)
   if (!res.ok) return [out(`Error from server: ${res.error}`, 'err')]
+  recordObservation(chapter, { kind: 'resource-action', action: 'label', resource: 'Node', name: nodeName, namespace: 'default', value: spec })
   return [out(`node/${nodeName} labeled`, 'ok')]
 }
 
@@ -1352,7 +1409,7 @@ function kubectlDispatch(args: string[], chapter?: string): TermLine[] {
     case 'describe':
       return kubectlDescribe(rest, chapter)
     case 'apply':
-      return kubectlApply(rest)
+      return kubectlApply(rest, chapter)
     case 'create':
       return [
         out('tip: this lab uses declarative commands. Try `kubectl apply -f <file>` instead.', 'warn'),
@@ -1361,7 +1418,7 @@ function kubectlDispatch(args: string[], chapter?: string): TermLine[] {
     case 'delete':
       return kubectlDelete(rest, chapter)
     case 'scale':
-      return kubectlScale(rest)
+      return kubectlScale(rest, chapter)
     case 'logs':
       return kubectlLogs(rest)
     case 'rollout':
@@ -1370,14 +1427,14 @@ function kubectlDispatch(args: string[], chapter?: string): TermLine[] {
       return kubectlSimulate(rest, chapter)
     case 'set':
       return (rest[0] as string | undefined) === 'image'
-        ? kubectlSetImage(rest.slice(1))
+        ? kubectlSetImage(rest.slice(1), chapter)
         : [out('this lab only supports `kubectl set image`', 'warn')]
     case 'exec':
       return kubectlExec(rest, chapter)
     case 'taint':
-      return kubectlTaint(rest)
+      return kubectlTaint(rest, chapter)
     case 'label':
-      return kubectlLabel(rest)
+      return kubectlLabel(rest, chapter)
     case 'version':
       return kubectlVersion()
     case 'help':
@@ -1474,6 +1531,10 @@ export function completionsFor(prefix: string): string[] {
     'kubectl get endpoints',
     'kubectl get quota',
     'kubectl get netpol',
+    'kubectl get gatewayclass',
+    'kubectl get gateway',
+    'kubectl get httproute',
+    'kubectl describe httproute web-route',
     'kubectl get ingress',
     'kubectl get certificate',
     'kubectl describe ingress ',

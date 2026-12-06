@@ -1,4 +1,4 @@
-import { endpointsOf, findDeployment, findService, observed, podsOfDeployment, runningOfDeployment } from '../sim/cluster'
+import { actedOn, endpointsOf, findDeployment, findService, observed, podsOfDeployment, runningOfDeployment } from '../sim/cluster'
 import type { Chapter } from './types'
 
 function observedTenantRequest(outcome: 'open' | 'denied' | 'allowed') {
@@ -143,7 +143,9 @@ spec:
         const svc = findService('tenant-a-web', 'tenant-a')
         const a = findDeployment('tenant-a-web', 'tenant-a')
         const b = findDeployment('tenant-b-worker', 'tenant-b')
-        return !!svc && !!a && !!b && runningOfDeployment(a).length === 3 && runningOfDeployment(b).length === 1 && endpointsOf(svc).length === 3
+        return actedOn('tenancy', 'apply', 'Service', 'tenant-a-web', 'tenant-a') &&
+          actedOn('tenancy', 'apply', 'Deployment', 'tenant-b-worker', 'tenant-b') &&
+          !!svc && !!a && !!b && runningOfDeployment(a).length === 3 && runningOfDeployment(b).length === 1 && endpointsOf(svc).length === 3
       },
     },
     {
@@ -174,7 +176,8 @@ spec:
       },
       check: () => {
         const d = findDeployment('tenant-a-web', 'tenant-a')
-        if (!d) return false
+        if (!d || !actedOn('tenancy', 'apply', 'ResourceQuota', 'tenant-a-quota', 'tenant-a') ||
+            !actedOn('tenancy', 'scale', 'Deployment', d.name, d.namespace, d.replicas)) return false
         return d.replicas >= 8 && podsOfDeployment(d).length === 6 && d.lastError.includes('exceeded quota')
       },
     },

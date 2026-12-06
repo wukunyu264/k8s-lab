@@ -1,6 +1,10 @@
 import type { Loc } from '../i18n'
 import { toYaml } from './yaml'
 
+export const GATEWAY_CLASS = 'k8slab'
+export const GATEWAY_HOST = 'shop.gateway.k8slab.test'
+export const GATEWAY_PATH = '/shop'
+
 export interface ManifestFile {
   /** file name used by `kubectl apply -f` */
   path: string
@@ -520,6 +524,36 @@ export const MANIFESTS: ManifestFile[] = [
   },
 
   /* ------------------------------- chapter 7 ------------------------------- */
+  {
+    path: 'web-gateway.yaml',
+    note: { zh: '用模拟器内置的 GatewayClass 创建 HTTP 监听器。', en: 'Create an HTTP listener with the simulator’s built-in GatewayClass.' },
+    docs: [{
+      apiVersion: 'gateway.networking.k8s.io/v1',
+      kind: 'Gateway',
+      metadata: { name: 'web-gateway', namespace: 'default' },
+      spec: {
+        gatewayClassName: GATEWAY_CLASS,
+        listeners: [{ name: 'http', protocol: 'HTTP', port: 80 }],
+      },
+    }],
+  },
+  {
+    path: 'web-httproute-broken.yaml',
+    note: { zh: '这条 HTTPRoute 已绑定入口，后端 Service 名称需要修复。', en: 'This HTTPRoute attaches to the Gateway and its backend Service name needs repair.' },
+    docs: [{
+      apiVersion: 'gateway.networking.k8s.io/v1',
+      kind: 'HTTPRoute',
+      metadata: { name: 'web-route', namespace: 'default' },
+      spec: {
+        parentRefs: [{ name: 'web-gateway', sectionName: 'http' }],
+        hostnames: [GATEWAY_HOST],
+        rules: [{
+          matches: [{ path: { type: 'PathPrefix', value: GATEWAY_PATH } }],
+          backendRefs: [{ name: 'web-demo-typo', port: 80 }],
+        }],
+      },
+    }],
+  },
   {
     path: 'tenant-a-ingress.yaml',
     note: {

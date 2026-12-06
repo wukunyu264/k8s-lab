@@ -9,6 +9,8 @@ import { highlightYaml, toYaml } from '../sim/yaml'
 import { l } from '../i18n'
 import type { TermLine } from '../sim/types'
 
+const props = defineProps<{ chapterSlug: string }>()
+
 const highlightEl = ref<HTMLElement | null>(null)
 const gutterEl = ref<HTMLElement | null>(null)
 const inputEl = ref<HTMLTextAreaElement | null>(null)
@@ -41,7 +43,7 @@ function insertTab() {
 }
 
 function apply() {
-  const res = applyEditorYaml()
+  const res = applyEditorYaml(props.chapterSlug)
   result.value = res.lines
   writeTerminal([
     { text: '$ kubectl apply -f editor.yaml', kind: 'cmd' },

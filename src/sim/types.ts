@@ -134,6 +134,27 @@ export interface KIngressClass {
   controller: string
 }
 
+export interface KGateway {
+  name: string
+  namespace: string
+  className: string
+  listener: string
+  port: number
+}
+
+export interface KHttpRoute {
+  name: string
+  namespace: string
+  parent: string
+  sectionName?: string
+  hostnames: string[]
+  path: string
+  exact: boolean
+  backend: string
+  port: number
+  revision: number
+}
+
 export interface KIngressPath {
   path: string
   pathType: 'Prefix' | 'Exact'
@@ -228,7 +249,18 @@ export interface KEvent {
   message: string
 }
 
+export interface ResourceAction {
+  action: 'apply' | 'scale' | 'image' | 'label' | 'taint'
+  resource: string
+  name: string
+  namespace: string
+  value?: string | number
+}
+
 export type ExperimentObservation =
+  | ({ kind: 'resource-action' } & ResourceAction)
+  | { kind: 'gateway-inspection'; route: string; namespace: string; accepted: boolean; refsResolved: boolean }
+  | { kind: 'gateway-request'; route: string; namespace: string; revision: number; host: string; path: string; status: number; backend: string }
   | { kind: 'node-list'; labels: boolean }
   | { kind: 'node-description'; gpuPodUids: string[]; name?: string; gpuResource?: string }
   | { kind: 'pod-description'; name: string; namespace: string; phase: PodPhase; message?: string }

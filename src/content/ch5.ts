@@ -1,4 +1,4 @@
-import { cluster, findDeployment, findPod, gpuCapacity, nodeUsage, pendingPods, podsOfDeployment, runningOfDeployment } from '../sim/cluster'
+import { actedOn, cluster, findDeployment, findPod, gpuCapacity, nodeUsage, observed, pendingPods, podsOfDeployment, runningOfDeployment } from '../sim/cluster'
 import type { Chapter } from './types'
 
 export const chapterGpu: Chapter = {
@@ -135,7 +135,7 @@ export const chapterGpu: Chapter = {
       },
       check: () => {
         const d = findDeployment('gpu-fill', 'tenant-a')
-        if (!d) return false
+        if (!d || !actedOn('gpu', 'apply', 'Deployment', d.name, d.namespace)) return false
         const pods = runningOfDeployment(d)
         return pods.length === 8 && pods.every((p) => p.node === 'gpu-node-01')
       },
@@ -154,7 +154,7 @@ export const chapterGpu: Chapter = {
       },
       check: () => {
         const d = findDeployment('gpu-fill', 'tenant-a')
-        if (!d) return false
+        if (!d || !actedOn('gpu', 'scale', 'Deployment', d.name, d.namespace, d.replicas)) return false
         return d.replicas >= 12 && runningOfDeployment(d).length === 8 && podsOfDeployment(d).filter((p) => p.phase === 'Pending').length === 4
       },
     },
@@ -172,7 +172,7 @@ export const chapterGpu: Chapter = {
       },
       check: () => {
         const node = cluster.nodes.find((n) => n.name === 'gpu-node-02')
-        return !!node && node.gpuMode === 'mig' && gpuCapacity(node) === 56
+        return actedOn('gpu', 'label', 'Node', 'gpu-node-02', 'default', 'nvidia.com/mig.config=all-1g.5gb') && !!node && node.gpuMode === 'mig' && gpuCapacity(node) === 56
       },
     },
     {
@@ -189,7 +189,7 @@ export const chapterGpu: Chapter = {
       },
       check: () => {
         const pod = findPod('mig-job', 'tenant-a')
-        return !!pod && pod.phase === 'Running' && pod.node === 'gpu-node-02' && pod.gpuIndices.length === 1
+        return actedOn('gpu', 'apply', 'Pod', 'mig-job', 'tenant-a') && !!pod && pod.phase === 'Running' && pod.node === 'gpu-node-02' && pod.gpuIndices.length === 1
       },
     },
     {
@@ -206,7 +206,9 @@ export const chapterGpu: Chapter = {
       },
       check: () => {
         const pod = findPod('whole-card-job', 'tenant-b')
-        return !!pod && pod.phase === 'Pending' && /nvidia\.com\/gpu/.test(pod.message)
+        return !!pod && pod.phase === 'Pending' && /nvidia\.com\/gpu/.test(pod.message) &&
+          observed('gpu', (entry) => entry.kind === 'pod-description' && entry.name === pod.name &&
+            entry.namespace === pod.namespace && entry.phase === 'Pending' && !!entry.message?.includes('nvidia.com/gpu'))
       },
     },
     {
@@ -223,7 +225,7 @@ export const chapterGpu: Chapter = {
       },
       check: () => {
         const node = cluster.nodes.find((n) => n.name === 'gpu-node-01')
-        if (!node || node.gpuMode !== 'shared') return false
+        if (!node || node.gpuMode !== 'shared' || !actedOn('gpu', 'label', 'Node', node.name, 'default', 'nvidia.com/time-slicing.replicas=4')) return false
         const onNode = nodeUsage(node).pods.filter((p) => p.phase === 'Running').length
         return pendingPods().length === 0 && onNode >= 12
       },

@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { chapters, roadmap } from '../content'
-import { chapterStats } from '../composables/useProgress'
+import { chapterLocation, chapterStats, experimentLocation, quizDraft } from '../composables/useProgress'
 import { l, t } from '../i18n'
 
 const phases = [
@@ -96,7 +96,9 @@ function pad(n: number): string {
               <div class="cur-block">
                 <span class="cur-label">{{ l({ zh: '你会动手做', en: 'You will do' }) }}</span>
                 <ul class="cur-labs">
-                  <li v-for="e in row.chapter.experiments" :key="e.id">{{ l(e.title) }}</li>
+                  <li v-for="e in row.chapter.experiments" :key="e.id">
+                    <RouterLink :to="experimentLocation(row.chapter.slug, e.id)">{{ l(e.title) }}</RouterLink>
+                  </li>
                 </ul>
               </div>
               <div class="cur-foot">
@@ -105,8 +107,8 @@ function pad(n: number): string {
                   <span>{{ row.stats?.done }}/{{ row.stats?.total }}</span>
                   <span v-if="row.stats?.quiz">· {{ t('quiz.title') }} {{ row.stats.quiz.score }}/{{ row.stats.quiz.total }}</span>
                 </div>
-                <RouterLink :to="`/chapter/${row.chapter.slug}`" class="ghost-btn small">
-                  {{ row.stats?.finished ? t('home.review') : row.stats && row.stats.done > 0 ? t('home.continue') : t('home.start') }} →
+                <RouterLink :to="chapterLocation(row.chapter)" class="ghost-btn small">
+                  {{ quizDraft(row.chapter) || (row.stats?.started && !row.stats.finished) ? t('home.continue') : row.stats?.finished ? t('home.review') : t('home.start') }} →
                 </RouterLink>
               </div>
             </template>

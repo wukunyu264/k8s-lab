@@ -4,7 +4,7 @@ import { RouterLink } from 'vue-router'
 import TrafficFlow from '../components/TrafficFlow.vue'
 import { chapters, roadmap } from '../content'
 import { challenges, challengeLocation } from '../content/challenges'
-import { chapterLocation, chapterStats, learningTarget, overallStats } from '../composables/useProgress'
+import { chapterLocation, chapterStats, learningTarget, overallStats, quizDraft } from '../composables/useProgress'
 import { l, t } from '../i18n'
 
 const overall = computed(() => overallStats(chapters))
@@ -15,8 +15,10 @@ function statsFor(slug?: string) {
 }
 
 function ctaLabel(slug?: string): string {
-  const stats = statsFor(slug)
-  if (!stats) return t('home.soon')
+  const chapter = chapters.find((entry) => entry.slug === slug)
+  if (!chapter) return t('home.soon')
+  if (quizDraft(chapter)) return t('home.continue')
+  const stats = chapterStats(chapter)
   if (stats.finished) return t('home.review')
   if (stats.started) return t('home.continue')
   return t('home.start')

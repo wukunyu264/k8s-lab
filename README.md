@@ -41,7 +41,7 @@ pnpm dev          # http://127.0.0.1:5173
 
 ## 现在包含什么
 
-**八章，54 个实验，22 道测验。**
+**八章，55 个实验，22 道测验。**
 
 | 章 | 主题 | 关键实验 |
 | --- | --- | --- |
@@ -51,7 +51,7 @@ pnpm dev          # http://127.0.0.1:5173
 | 4 | 调度器：为什么落在那台机器 | 看节点标签 → nodeSelector 钉住 → 不可满足的 selector → requests 决定落点 → taint 拦人 → toleration 放行 |
 | 5 | GPU 与卡池 | 塞满 8 张整卡 → 扩容排队 → 切成 MIG 56 份 → 切片跑小任务 → 整卡 Pod 上不去 MIG → 时间切片清空队列 |
 | 6 | 多租户隔离 | 搭两个租户 → 默认网络全通 → 配额拦住控制器 → 策略断网 → 加白名单恢复 → 一张表看清配额与策略 |
-| 7 | Ingress 与 SLB | 建第一个 Ingress → 走域名访问 → 路径写错看 404 → 后端缺失看 503 → 对比单服务 SLB → 两个租户共享一个入口 |
+| 7 | Ingress 与 Gateway API | 用 Ingress 练习 404/503 排障 → 对比 SLB → 两个租户共享入口 → 用 Gateway 和 HTTPRoute 定位错误后端并恢复 HTTP 200 |
 | 8 | HTTPS 与 cert-manager | 建 ClusterIssuer → 申请证书 → 挂 TLS 走 https → 域名不匹配的报错 → 模拟过期看自动续期 → issuer 写错会怎样 |
 
 前三章的首个实验组成一条纯 CPU 入门路线。课程还包含 GPU 调度和多租户场景。实验完成后自动打勾，进度保存在当前浏览器。
@@ -78,7 +78,7 @@ pnpm dev          # http://127.0.0.1:5173
 
 **进度系统**显示实验完成率、每章实验数、测验最好成绩和最后访问时间。首页可回到最近学过的未完成章节及实验。
 
-浏览器会保存模拟集群、各章终端历史和判题记录。刷新后可以继续操作。Service 排障挑战提供分步反馈和“重做本题”，重做只重置该挑战及其完成标记。
+同一浏览器的标签页共享学习进度。每个标签页独立保存模拟集群、终端、YAML 草稿和本次实验的判题记录，刷新当前页后可以继续操作。课程大纲支持实验直达，未完成的章节测验也可以从上次作答处继续。清空学习进度会作废之前的判题记录。Service 排障挑战提供分步反馈和“重做本题”。
 
 **模拟集群现在支持**
 
@@ -156,7 +156,7 @@ src/
 │   ├── format.ts            # age/cpu/mem/百分比/租户配色
 │   └── bus.ts               # 实验列表 → 终端的桥
 ├── composables/
-│   ├── useProgress.ts       # 进度 v3：实验、测验成绩、最后访问（localStorage）
+│   ├── useProgress.ts       # 跨标签页共享实验进度、测验草稿和成绩（localStorage）
 │   └── useStepper.ts        # 动画步进器
 ├── components/
 │   ├── TopBar.vue / LabPanel.vue / ClusterCanvas.vue / NodeCard.vue / PodChip.vue
@@ -218,6 +218,8 @@ kubectl rollout status|history|undo deploy/<name>
 kubectl set image deploy/<name> app=<image>
 kubectl get ingress|certificate|issuer|secret [-A] [-n ns]
 kubectl describe ingress|certificate <name>
+kubectl get gatewayclass|gateway|httproute
+kubectl describe gateway|httproute <name>
 kubectl exec <pod> -- curl https://<host><path>   # 走 Ingress / TLS
 kubectl simulate certificate-expiry <cert>        # 模拟器专用
 kubectl logs <pod> | version | help
@@ -246,6 +248,7 @@ help  clear  ls  cat <file>
 | `tenant-a-quota.yaml` | ResourceQuota |
 | `tenant-a-netpol-deny.yaml` / `tenant-a-netpol-allow-tb.yaml` | 拒绝所有入站 / 放行 tenant-b |
 | `tenant-a-ingress.yaml` / `tenant-a-ingress-wrong-path.yaml` / `tenant-a-ingress-ghost.yaml` | 正常路由 / 路径 404 / 后端 503 |
+| `web-gateway.yaml` / `web-httproute-broken.yaml` | HTTP 监听器 / 后端引用错误，修复后在模拟器中验证 HTTP 200 |
 | `tenant-b-ingress.yaml` | 第二个租户，同一个 SLB 地址 |
 | `letsencrypt-issuer.yaml` / `shop-cert.yaml` | ClusterIssuer 与证书申请 |
 | `shop-cert-wrong-host.yaml` / `shop-cert-bad-issuer.yaml` | 域名不匹配 / issuer 不存在 |
@@ -296,6 +299,6 @@ check: () => {
 
 ## 路线图
 
-已上线 **第 1–8 章（54 个实验）** 和 **真实集群沙箱**（kind + 本地代理）。
+课程包含 **第 1–8 章（55 个实验）** 和 **真实集群沙箱**（kind + 本地代理）。
 
 下一步：沙箱与章节打通（每个实验都能「在真集群上再跑一次」）、多用户托管沙箱（需要真正的隔离与计费）、以及 GPU 相关的进阶专题（多卡训练、拓扑感知调度）。

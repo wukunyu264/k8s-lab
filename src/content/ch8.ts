@@ -1,4 +1,4 @@
-import { findCertificate, findIssuer, findTlsSecret, observed } from '../sim/cluster'
+import { actedOn, findCertificate, findIssuer, findTlsSecret, observed } from '../sim/cluster'
 import type { Chapter } from './types'
 
 function observedShopTls(result: 'success' | 'host-mismatch') {
@@ -192,7 +192,7 @@ spec:
         zh: 'ClusterIssuer 是集群级的（所有 namespace 都能用）；Issuer 只能在自己 namespace 用。',
         en: 'A ClusterIssuer is cluster-scoped and usable from every namespace; an Issuer only works in its own namespace.',
       },
-      check: () => !!findIssuer('letsencrypt', 'ClusterIssuer', 'tenant-a'),
+      check: () => actedOn('tls', 'apply', 'ClusterIssuer', 'letsencrypt') && !!findIssuer('letsencrypt', 'ClusterIssuer', 'tenant-a'),
     },
     {
       id: 'issue',
@@ -208,7 +208,7 @@ spec:
       },
       check: () => {
         const cert = findCertificate('shop-cert', 'tenant-a')
-        return !!cert && cert.phase === 'Ready' && !!findTlsSecret('shop-tls', 'tenant-a')
+        return actedOn('tls', 'apply', 'Certificate', 'shop-cert', 'tenant-a') && !!cert && cert.phase === 'Ready' && !!findTlsSecret('shop-tls', 'tenant-a')
       },
     },
     {
@@ -283,7 +283,7 @@ spec:
       },
       check: () => {
         const cert = findCertificate('shop-cert-broken', 'tenant-a')
-        return !!cert && cert.phase === 'Failed' && !findIssuer(cert.issuerName, cert.issuerKind, cert.namespace)
+        return actedOn('tls', 'apply', 'Certificate', 'shop-cert-broken', 'tenant-a') && !!cert && cert.phase === 'Failed' && !findIssuer(cert.issuerName, cert.issuerKind, cert.namespace)
       },
     },
   ],

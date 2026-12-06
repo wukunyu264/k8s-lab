@@ -1,8 +1,10 @@
 import { reactive } from 'vue'
 import type { Chapter } from '../content/types'
 
-const KEY = 'k8slab.progress.v3'
+const KEY = 'k8slab.progress.v4'
+const PREVIOUS_KEY = 'k8slab.progress.v3'
 const LEGACY_KEY = 'k8slab.progress.v2'
+export const INITIAL_PROGRESS_GENERATION = 'initial'
 
 export interface QuizResult {
   score: number
@@ -16,29 +18,41 @@ interface QuestionResult {
   at: number
 }
 
+export interface QuizDraft {
+  questionIds: string[]
+  index: number
+  responses: number[][]
+  results: (boolean | null)[]
+}
+
 interface ChapterProgress {
   experiments: Record<string, boolean>
   quiz?: QuizResult
   answers?: Record<string, QuestionResult>
+  quizDraft?: QuizDraft
   lastVisited?: number
   lastExperiment?: string
 }
 
 interface ProgressState {
+  generation: string
   chapters: Record<string, ChapterProgress>
 }
 
 function emptyState(): ProgressState {
-  return { chapters: {} }
+  return { generation: INITIAL_PROGRESS_GENERATION, chapters: {} }
 }
 
-function load(): ProgressState {
+function readStorage(includeLegacy = false): ProgressState | undefined {
   try {
-    const raw = localStorage.getItem(KEY)
+    const raw = localStorage.getItem(KEY) ?? (includeLegacy ? localStorage.getItem(PREVIOUS_KEY) : null)
     if (raw) {
-      const parsed = JSON.parse(raw) as ProgressState
-      return { chapters: parsed.chapters ?? {} }
+      const parsed = JSON.parse(raw) as Partial<ProgressState> | null
+      if (parsed?.chapters && typeof parsed.chapters === 'object' && !Array.isArray(parsed.chapters)) {
+        return { generation: typeof parsed.generation === 'string' ? parsed.generation : INITIAL_PROGRESS_GENERATION, chapters: parsed.chapters }
+      }
     }
+    if (!includeLegacy) return
     const legacy = localStorage.getItem(LEGACY_KEY)
     if (legacy) {
       const old = JSON.parse(legacy) as { experiments?: Record<string, Record<string, boolean>>; quiz?: Record<string, boolean> }
@@ -51,22 +65,47 @@ function load(): ProgressState {
   } catch {
     /* storage unavailable or corrupt */
   }
-  return emptyState()
 }
 
-export const progress = reactive<ProgressState>(load())
+export const progress = reactive<ProgressState>(readStorage(true) ?? emptyState())
 
-function persist() {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(progress))
-  } catch {
-    /* ignore */
+function changeProgress(change: (state: ProgressState) => void) {
+  const generation = progress.generation
+  const commit = () => {
+    const latest = readStorage() ?? progress
+    if (latest.generation === generation) change(latest)
+    try {
+      localStorage.setItem(KEY, JSON.stringify(latest))
+    } catch {
+      // Progress remains available in this tab if storage is disabled.
+    }
+    Object.assign(progress, latest)
   }
+  try {
+    if (typeof window !== 'undefined' && navigator.locks) {
+      let entered = false
+      void navigator.locks.request(KEY, () => {
+        entered = true
+        commit()
+      }).catch(() => { if (!entered) commit() })
+      return
+    }
+  } catch {
+    // Use the synchronous read-modify-write path when locks are unavailable.
+  }
+  commit()
 }
 
-function chapterEntry(slug: string): ChapterProgress {
-  if (!progress.chapters[slug]) progress.chapters[slug] = { experiments: {} }
-  return progress.chapters[slug]
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key !== KEY && event.key !== null) return
+    Object.assign(progress, readStorage() ?? emptyState())
+  })
+}
+
+function chapterEntry(state: ProgressState, slug: string): ChapterProgress {
+  state.chapters[slug] ??= { experiments: {} }
+  return state.chapters[slug]
 }
 
 export function isExperimentDone(slug: string, id: string): boolean {
@@ -74,26 +113,23 @@ export function isExperimentDone(slug: string, id: string): boolean {
 }
 
 export function markExperiment(slug: string, id: string) {
-  chapterEntry(slug).experiments[id] = true
-  persist()
+  changeProgress((state) => { chapterEntry(state, slug).experiments[id] = true })
 }
 
 export function resetExperiment(slug: string, id: string) {
-  const chapter = chapterEntry(slug)
-  delete chapter.experiments[id]
-  chapter.lastExperiment = id
-  persist()
+  changeProgress((state) => {
+    const chapter = chapterEntry(state, slug)
+    delete chapter.experiments[id]
+    chapter.lastExperiment = id
+  })
 }
 
 export function markQuizDone(slug: string, score: number, total: number) {
-  const entry = chapterEntry(slug)
-  const previous = entry.quiz
-  entry.quiz = {
-    score: previous ? Math.max(previous.score, score) : score,
-    total,
-    at: Date.now(),
-  }
-  persist()
+  changeProgress((state) => {
+    const entry = chapterEntry(state, slug)
+    entry.quiz = { score: Math.max(entry.quiz?.score ?? 0, score), total, at: Date.now() }
+    delete entry.quizDraft
+  })
 }
 
 export function quizResult(slug: string): QuizResult | undefined {
@@ -101,10 +137,27 @@ export function quizResult(slug: string): QuizResult | undefined {
 }
 
 export function markQuizAnswer(slug: string, questionId: string, correct: boolean) {
-  const entry = chapterEntry(slug)
-  const answers = entry.answers ??= {}
-  answers[questionId] = { correct, attempts: (answers[questionId]?.attempts ?? 0) + 1, at: Date.now() }
-  persist()
+  changeProgress((state) => {
+    const answers = chapterEntry(state, slug).answers ??= {}
+    answers[questionId] = { correct, attempts: (answers[questionId]?.attempts ?? 0) + 1, at: Date.now() }
+  })
+}
+
+export function quizDraft(chapter: Chapter): QuizDraft | undefined {
+  const draft = progress.chapters[chapter.slug]?.quizDraft
+  if (Array.isArray(draft?.questionIds) && draft.questionIds.length === chapter.quiz.length &&
+      draft.questionIds.every((id, index) => id === chapter.quiz[index].id) &&
+      Number.isInteger(draft.index) && draft.index >= 0 && draft.index < chapter.quiz.length &&
+      Array.isArray(draft.responses) && Array.isArray(draft.results)) return draft
+}
+
+export function saveQuizDraft(slug: string, draft?: QuizDraft) {
+  const saved = draft && JSON.parse(JSON.stringify(draft)) as QuizDraft
+  changeProgress((state) => {
+    const entry = chapterEntry(state, slug)
+    if (saved) entry.quizDraft = saved
+    else delete entry.quizDraft
+  })
 }
 
 export function missedQuestions(chapter: Chapter) {
@@ -113,8 +166,7 @@ export function missedQuestions(chapter: Chapter) {
 }
 
 export function markVisited(slug: string) {
-  chapterEntry(slug).lastVisited = Date.now()
-  persist()
+  changeProgress((state) => { chapterEntry(state, slug).lastVisited = Date.now() })
 }
 
 export function experimentAnchor(id: string): string {
@@ -122,17 +174,19 @@ export function experimentAnchor(id: string): string {
 }
 
 export function markExperimentVisited(slug: string, id: string) {
-  const entry = chapterEntry(slug)
-  if (entry.lastExperiment === id) return
-  entry.lastExperiment = id
-  persist()
+  if (progress.chapters[slug]?.lastExperiment === id) return
+  changeProgress((state) => { chapterEntry(state, slug).lastExperiment = id })
+}
+
+export function experimentLocation(slug: string, id: string) {
+  return { name: 'chapter', params: { slug }, hash: `#${experimentAnchor(id)}` }
 }
 
 export function learningTarget(chapters: Chapter[]) {
   const recent = chapters
     .filter((chapter) => chapterStats(chapter).started)
     .sort((a, b) => (progress.chapters[b.slug]?.lastVisited ?? 0) - (progress.chapters[a.slug]?.lastVisited ?? 0))
-  return recent.find((chapter) => !chapterStats(chapter).finished) ??
+  return recent.find((chapter) => quizDraft(chapter) || !chapterStats(chapter).finished) ??
     chapters.find((chapter) => !chapterStats(chapter).finished) ??
     recent[0] ?? chapters[0]
 }
@@ -140,8 +194,8 @@ export function learningTarget(chapters: Chapter[]) {
 export function chapterLocation(chapter: Chapter) {
   const stats = chapterStats(chapter)
   const last = progress.chapters[chapter.slug]?.lastExperiment
-  let hash = ''
-  if (!stats.finished) {
+  let hash = quizDraft(chapter) ? '#quiz' : ''
+  if (!hash && !stats.finished) {
     const unfinished = chapter.experiments.filter((exp) => !isExperimentDone(chapter.slug, exp.id))
     const target = unfinished.find((exp) => exp.id === last) ?? (stats.done || last ? unfinished[0] : undefined)
     if (target) hash = `#${experimentAnchor(target.id)}`
@@ -190,11 +244,12 @@ export function overallStats(chapters: Chapter[]) {
 }
 
 export function resetProgress() {
-  progress.chapters = {}
-  persist()
+  changeProgress((state) => {
+    state.chapters = {}
+    state.generation = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`
+  })
 }
 
 export function resetChapter(slug: string) {
-  delete progress.chapters[slug]
-  persist()
+  changeProgress((state) => { delete state.chapters[slug] })
 }

@@ -1,4 +1,4 @@
-import { findPod, observed } from '../sim/cluster'
+import { actedOn, findPod, observed } from '../sim/cluster'
 import type { Chapter } from './types'
 
 export const chapterPod: Chapter = {
@@ -144,7 +144,7 @@ export const chapterPod: Chapter = {
       goal: { zh: '让 default 命名空间中的 web-demo Pod 进入 Running 状态。', en: 'Get the web-demo Pod in the default namespace to Running.' },
       commands: ['kubectl apply -f web-demo-pod.yaml', 'kubectl get pods'],
       hint: { zh: '刚提交时可能看到 Pending，等调度和镜像准备完成后再查一次。', en: 'The Pod may start in Pending. Check again once scheduling and image preparation finish.' },
-      check: () => findPod('web-demo', 'default')?.phase === 'Running',
+      check: () => actedOn('pod', 'apply', 'Pod', 'web-demo') && findPod('web-demo', 'default')?.phase === 'Running',
     },
     {
       id: 'pool',
@@ -174,7 +174,7 @@ export const chapterPod: Chapter = {
       },
       check: () => {
         const pod = findPod('tenant-a-job')
-        return !!pod && pod.phase === 'Running' && pod.gpuIndices.length === 1
+        return actedOn('pod', 'apply', 'Pod', 'tenant-a-job', 'tenant-a') && !!pod && pod.phase === 'Running' && pod.gpuIndices.length === 1
       },
     },
     {
@@ -223,7 +223,7 @@ export const chapterPod: Chapter = {
       },
       check: () => {
         const pod = findPod('greedy-job', 'tenant-a')
-        return !!pod && pod.phase === 'Pending' && /nvidia\.com\/gpu/.test(pod.message)
+        return actedOn('pod', 'apply', 'Pod', 'greedy-job', 'tenant-a') && !!pod && pod.phase === 'Pending' && /nvidia\.com\/gpu/.test(pod.message)
       },
     },
     {

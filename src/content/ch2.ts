@@ -1,4 +1,4 @@
-import { cluster, findDeployment, observed, podsOfDeployment, rolloutState, runningOfDeployment } from '../sim/cluster'
+import { actedOn, cluster, findDeployment, observed, podsOfDeployment, rolloutState, runningOfDeployment } from '../sim/cluster'
 import type { Chapter } from './types'
 
 export const chapterDeployment: Chapter = {
@@ -182,7 +182,7 @@ kubectl rollout history deploy/tenant-a-web -n tenant-a`,
       hint: { zh: '检查 web-demo 的 READY 列是否变成 2/2。', en: 'Check whether READY reaches 2/2 for web-demo.' },
       check: () => {
         const deployment = findDeployment('web-demo', 'default')
-        return !!deployment && deployment.replicas === 2 && runningOfDeployment(deployment).length === 2
+        return actedOn('deployment', 'apply', 'Deployment', 'web-demo') && !!deployment && deployment.replicas === 2 && runningOfDeployment(deployment).length === 2
       },
     },
     {
@@ -199,7 +199,7 @@ kubectl rollout history deploy/tenant-a-web -n tenant-a`,
       },
       check: () => {
         const d = findDeployment('tenant-a-web', 'tenant-a')
-        return !!d && d.replicas === 3 && runningOfDeployment(d).length === 3
+        return actedOn('deployment', 'apply', 'Deployment', 'tenant-a-web', 'tenant-a') && !!d && d.replicas === 3 && runningOfDeployment(d).length === 3
       },
     },
     {
@@ -240,7 +240,7 @@ kubectl rollout history deploy/tenant-a-web -n tenant-a`,
       },
       check: () => {
         const d = findDeployment('tenant-a-web', 'tenant-a')
-        return !!d && d.replicas === 5 && runningOfDeployment(d).length === 5
+        return actedOn('deployment', 'scale', 'Deployment', 'tenant-a-web', 'tenant-a', 5) && !!d && d.replicas === 5 && runningOfDeployment(d).length === 5
       },
     },
     {
@@ -257,7 +257,7 @@ kubectl rollout history deploy/tenant-a-web -n tenant-a`,
       },
       check: () => {
         const d = findDeployment('tenant-b-web', 'tenant-b')
-        return !!d && runningOfDeployment(d).length === 2
+        return actedOn('deployment', 'apply', 'Deployment', 'tenant-b-web', 'tenant-b') && !!d && runningOfDeployment(d).length === 2
       },
     },
     {
@@ -274,7 +274,9 @@ kubectl rollout history deploy/tenant-a-web -n tenant-a`,
       },
       check: () => {
         const d = findDeployment('tenant-a-web', 'tenant-a')
-        if (!d || d.history.length < 2) return false
+        if (!d || d.history.length < 2 || d.image !== 'registry.local/pytorch-serve:2.0') return false
+        if (!actedOn('deployment', 'apply', 'Deployment', d.name, d.namespace, d.image) &&
+            !actedOn('deployment', 'image', 'Deployment', d.name, d.namespace, d.image)) return false
         const state = rolloutState(d)
         return state.complete && state.updated === state.desired
       },
@@ -318,7 +320,7 @@ kubectl rollout history deploy/tenant-a-web -n tenant-a`,
       },
       check: () => {
         const d = findDeployment('tenant-a-web', 'tenant-a')
-        if (!d || d.replicas < 20) return false
+        if (!d || d.replicas < 20 || !actedOn('deployment', 'scale', 'Deployment', d.name, d.namespace, d.replicas)) return false
         return podsOfDeployment(d).some((p) => p.phase === 'Pending')
       },
     },

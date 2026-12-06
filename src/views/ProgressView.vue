@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { chapters, roadmap } from '../content'
-import { chapterLocation, chapterStats, experimentAnchor, missedQuestions, overallStats, progress, resetProgress } from '../composables/useProgress'
+import { chapterLocation, chapterStats, experimentLocation, missedQuestions, overallStats, progress, quizDraft, resetProgress } from '../composables/useProgress'
 import { l, t } from '../i18n'
 
 const overall = computed(() => overallStats(chapters))
@@ -51,7 +51,7 @@ function when(ts?: number): string {
       <RouterLink to="/" class="back-link">← {{ t('nav.backHome') }}</RouterLink>
       <h1>{{ l({ zh: '学习进度', en: 'Your progress' }) }}</h1>
       <p class="progress-sub">
-        {{ l({ zh: '进度存在这台设备的浏览器里，换设备不会同步。', en: 'Stored in this browser only — it does not sync across devices.' }) }}
+        {{ l({ zh: '同一浏览器的标签页共享学习进度。', en: 'Learning progress is shared across tabs in this browser.' }) }}
       </p>
 
       <div class="progress-summary">
@@ -127,7 +127,7 @@ function when(ts?: number): string {
             }}
           </span>
           <RouterLink :to="chapterLocation(row.chapter)" class="ghost-btn small">
-            {{ row.state === 'finished' ? t('home.review') : row.state === 'progress' ? t('home.continue') : t('home.start') }}
+            {{ row.state === 'progress' || quizDraft(row.chapter) ? t('home.continue') : row.state === 'finished' ? t('home.review') : t('home.start') }}
           </RouterLink>
         </div>
       </article>
@@ -150,7 +150,7 @@ function when(ts?: number): string {
               <RouterLink :to="quizReviewLink(chapter.slug, question.id)" class="ghost-btn small">
                 {{ l({ zh: '重练此题', en: 'Retry question' }) }}
               </RouterLink>
-              <RouterLink :to="{ name: 'chapter', params: { slug: chapter.slug }, hash: `#${experimentAnchor(question.experimentId)}` }" class="ghost-btn small review-experiment">
+              <RouterLink :to="experimentLocation(chapter.slug, question.experimentId)" class="ghost-btn small review-experiment">
                 {{ l({ zh: '去对应实验', en: 'Open related experiment' }) }}
               </RouterLink>
             </div>

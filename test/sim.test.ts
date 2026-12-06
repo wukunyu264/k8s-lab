@@ -765,6 +765,31 @@ check('an unknown host does not resolve at all', () => {
   assert.match(res.lines[0], /Could not resolve host/)
 })
 
+check('Gateway API distinguishes a failed backend reference from an unmatched path and requires a new probe after repair', () => {
+  resetCluster()
+  const exercise = chapters.find((chapter) => chapter.slug === 'ingress')!.experiments.find((entry) => entry.id === 'gateway-route')!
+  for (const file of ['web-demo-deploy.yaml', 'web-demo-service.yaml', 'web-gateway.yaml', 'web-httproute-broken.yaml']) {
+    assert.match(run(`kubectl apply -f ${file}`, 'ingress').join('\n'), /created/)
+  }
+  advance()
+  const curl = (path: string) => run(`kubectl exec deploy/web-demo -- curl http://shop.gateway.k8slab.test${path}`, 'ingress').join('\n')
+  assert.match(curl('/shopping'), /HTTP\/1\.1 404/)
+  assert.match(run('kubectl describe httproute web-route', 'ingress').join('\n'), /ResolvedRefs:\s+False \(BackendNotFound\)/)
+  assert.match(curl('/shop'), /HTTP\/1\.1 500/)
+  assert.deepEqual(exercise.steps!.map((step) => step.check()), [true, true, false])
+  const saved = JSON.parse(JSON.stringify(snapshotCluster()))
+  resetCluster()
+  assert.equal(restoreCluster(saved), true)
+  const broken = MANIFESTS.find((entry) => entry.path === 'web-httproute-broken.yaml')!
+  setEditorYaml(manifestYaml(broken).replace('web-demo-typo', 'web-demo'))
+  assert.equal(applyEditorYaml('ingress').ok, true)
+  assert.equal(exercise.check(), false)
+  assert.match(curl('/shop'), /HTTP\/1\.1 200 OK/)
+  assert.equal(exercise.check(), true)
+  assert.equal(applyEditorYaml('ingress').ok, true)
+  assert.equal(exercise.check(), false)
+})
+
 check('a Certificate is issued into a Secret', () => {
   resetCluster()
   applyFile('letsencrypt-issuer.yaml')

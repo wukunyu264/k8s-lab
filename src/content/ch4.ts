@@ -1,4 +1,4 @@
-import { cluster, findDeployment, findPod, observed, podsOfDeployment, runningOfDeployment } from '../sim/cluster'
+import { actedOn, cluster, findDeployment, findPod, observed, podsOfDeployment, runningOfDeployment } from '../sim/cluster'
 import type { Chapter } from './types'
 
 export const chapterScheduler: Chapter = {
@@ -153,7 +153,7 @@ spec:
       },
       check: () => {
         const pod = findPod('pinned-job', 'tenant-a')
-        return !!pod && pod.node === 'gpu-node-02' && pod.phase === 'Running'
+        return actedOn('scheduler', 'apply', 'Pod', 'pinned-job', 'tenant-a') && !!pod && pod.node === 'gpu-node-02' && pod.phase === 'Running'
       },
     },
     {
@@ -170,7 +170,7 @@ spec:
       },
       check: () => {
         const pod = findPod('h100-only', 'tenant-a')
-        return !!pod && pod.phase === 'Pending' && /didn't match/.test(pod.message)
+        return actedOn('scheduler', 'apply', 'Pod', 'h100-only', 'tenant-a') && !!pod && pod.phase === 'Pending' && /didn't match/.test(pod.message)
       },
     },
     {
@@ -187,7 +187,7 @@ spec:
       },
       check: () => {
         const d = findDeployment('tenant-a-heavy', 'tenant-a')
-        if (!d) return false
+        if (!d || !actedOn('scheduler', 'apply', 'Deployment', d.name, d.namespace)) return false
         const pods = runningOfDeployment(d)
         return pods.length === 2 && new Set(pods.map((p) => p.node)).size === 2
       },
@@ -210,7 +210,7 @@ spec:
       check: () => {
         const node = cluster.nodes.find((n) => n.name === 'gpu-node-02')
         const d = findDeployment('tenant-a-taint-test', 'tenant-a')
-        if (!node || !node.taints.length || !d) return false
+        if (!node || !node.taints.length || !d || !actedOn('scheduler', 'taint', 'Node', node.name, 'default', 'dedicated=tenant-b:NoSchedule')) return false
         return podsOfDeployment(d).some((p) => p.phase === 'Pending' && /untolerated taint/.test(p.message))
       },
     },
@@ -228,7 +228,7 @@ spec:
       },
       check: () => {
         const pod = findPod('dedicated-job', 'tenant-b')
-        return !!pod && pod.node === 'gpu-node-02' && pod.phase === 'Running'
+        return actedOn('scheduler', 'apply', 'Pod', 'dedicated-job', 'tenant-b') && !!pod && pod.node === 'gpu-node-02' && pod.phase === 'Running'
       },
     },
   ],

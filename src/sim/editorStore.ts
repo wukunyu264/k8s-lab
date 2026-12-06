@@ -27,7 +27,7 @@ spec:
 
 function load(): string {
   try {
-    const saved = localStorage.getItem(STORAGE_KEY)
+    const saved = sessionStorage.getItem(STORAGE_KEY) ?? localStorage.getItem(STORAGE_KEY)
     if (saved && saved.trim()) return saved
   } catch {
     /* storage unavailable */
@@ -46,7 +46,7 @@ watch(editorYaml, (value) => {
   if (editingChallenge) return
   courseYaml = value
   try {
-    localStorage.setItem(STORAGE_KEY, value)
+    sessionStorage.setItem(STORAGE_KEY, value)
   } catch {
     /* ignore */
   }
@@ -62,7 +62,7 @@ export interface EditorApplyResult {
   lines: TermLine[]
 }
 
-export function applyEditorYaml(): EditorApplyResult {
+export function applyEditorYaml(chapter?: string): EditorApplyResult {
   let docs: Record<string, any>[]
   try {
     docs = parseYamlDocs(editorYaml.value)
@@ -77,7 +77,7 @@ export function applyEditorYaml(): EditorApplyResult {
     editorError.value = { line: 0, message: invalid }
     return { ok: false, lines: [{ text: invalid, kind: 'err' }] }
   }
-  const res = applyDocs(docs, 'kubectl apply -f editor.yaml')
+  const res = applyDocs(docs, 'kubectl apply -f editor.yaml', chapter)
   editorError.value = res.ok ? null : { line: 0, message: res.lines[0]?.text ?? 'apply failed' }
   if (res.ok) {
     cluster.stats.editorApplies += 1

@@ -93,10 +93,10 @@ export const roadmap: RoadmapItem[] = [
     index: 7,
     icon: '🚪',
     slug: 'ingress',
-    title: { zh: 'Ingress 与 SLB', en: 'Ingress & load balancers' },
+    title: { zh: 'Ingress 与 Gateway API', en: 'Ingress & Gateway API' },
     desc: {
-      zh: '域名 → SLB → 网关 → Pod 的完整链路',
-      en: 'Domain → load balancer → gateway → Pod',
+      zh: '从旧式 Ingress 到 Gateway 和 HTTPRoute 的入口排障',
+      en: 'Troubleshoot traffic from Ingress to Gateway and HTTPRoute',
     },
   },
   {

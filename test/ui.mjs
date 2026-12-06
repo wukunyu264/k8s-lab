@@ -103,6 +103,38 @@ async function findPageTarget() {
 
 let cdp
 
+async function openNewTab(url) {
+  const { targetId } = await cdp.send('Target.createTarget', { url, background: true })
+  for (let i = 0; i < 25; i++) {
+    const targets = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()
+    const tab = targets.find((entry) => entry.id === targetId && entry.webSocketDebuggerUrl)
+    if (tab) {
+      const socket = new WebSocket(tab.webSocketDebuggerUrl)
+      await new Promise((resolve, reject) => {
+        socket.addEventListener('open', resolve)
+        socket.addEventListener('error', reject)
+      })
+      return { targetId, socket, client: new CDP(socket) }
+    }
+    await sleep(100)
+  }
+  throw new Error('could not attach to the new tab')
+}
+
+async function evaluateTab(tab, expression) {
+  const { result, exceptionDetails } = await tab.client.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+  if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+  return result.value
+}
+
+async function waitForTab(tab, expression) {
+  for (let i = 0; i < 50; i++) {
+    if (await evaluateTab(tab, expression)) return true
+    await sleep(160)
+  }
+  return false
+}
+
 async function evaluate(expression) {
   const res = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
   if (res.exceptionDetails) {
@@ -549,6 +581,7 @@ try {
   check('experiment 4 ticks itself off', await waitFor(`document.querySelectorAll('.exp-item.done').length === 4`, 12000))
 
   await typeCommand('kubectl apply -f whole-card-pod.yaml')
+  await typeCommand('kubectl describe pod whole-card-job -n tenant-b')
   check('experiment 5 ticks itself off', await waitFor(`document.querySelectorAll('.exp-item.done').length === 5`, 12000))
 
   await typeCommand('kubectl label node gpu-node-01 nvidia.com/time-slicing.replicas=4')
@@ -637,6 +670,36 @@ try {
   check('two tenants end up on the same entry point', await waitFor(`document.querySelectorAll('.ingress-row').length === 2`))
   check('experiment 6 ticks itself off', await waitFor(`document.querySelectorAll('.exp-item.done').length === 6`))
   await screenshot('k8slab-ingress.png')
+
+  const gateway = '#experiment-gateway-route'
+  const gatewayCurl = 'kubectl exec deploy/web-demo -- curl http://shop.gateway.k8slab.test/shop'
+  await typeCommand('kubectl apply -f web-demo-deploy.yaml')
+  await typeCommand('kubectl apply -f web-demo-service.yaml')
+  await typeCommand('kubectl apply -f web-gateway.yaml')
+  await typeCommand('kubectl apply -f web-httproute-broken.yaml')
+  await typeCommand('kubectl describe httproute web-route')
+  await typeCommand(gatewayCurl)
+  check('the Gateway accepts the route while the missing Service causes HTTP 500',
+    /ResolvedRefs:\s+False \(BackendNotFound\)/.test(await termText()) && (await termText()).includes('HTTP/1.1 500'))
+  await reloadChapter()
+  check('the Gateway diagnosis survives a reload', await waitFor(`document.querySelectorAll('${gateway} .checked').length === 2`))
+  await evaluate(`(() => {
+    document.querySelectorAll('.lab-tab')[2].click()
+    const select = document.querySelector('.editor-select')
+    select.value = 'web-httproute-broken.yaml'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
+  await evaluate(`(() => {
+    const editor = document.querySelector('.editor-input')
+    editor.value = editor.value.replace('web-demo-typo', 'web-demo')
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+    document.querySelector('.editor-toolbar .apply-btn').click()
+  })()`)
+  check('repairing the Gateway manifest still requires an actual HTTP request', await evaluate(`!document.querySelector('${gateway}.done')`))
+  await clickTerminalTab()
+  await typeCommand(gatewayCurl)
+  check('repairing the route and requesting it earns the Gateway checkmark',
+    (await termText()).includes('HTTP/1.1 200 OK') && await waitFor(`!!document.querySelector('${gateway}.done')`))
 
   /* ---------------------------------------------------------------- chapter 8 */
   console.log('\n[8] chapter 8 — HTTPS & cert-manager')
@@ -921,6 +984,10 @@ spec:
 
   /* ---------------------------------------------------------------- english */
   console.log('\n[13] language switch + mobile')
+  if (await evaluate(`document.documentElement.lang === 'en'`)) {
+    await evaluate(`document.querySelector('.lang-btn').click()`)
+    await waitFor(`document.documentElement.lang === 'zh-CN'`)
+  }
   await evaluate(`document.querySelector('.lang-btn').click()`)
   await sleep(400)
   check(
@@ -980,26 +1047,13 @@ spec:
   check('the copy fallback exposes the same URL', await waitFor(`
     document.querySelector('.challenge-url')?.value === ${expectedChallengeUrl}`))
   const copiedUrl = await evaluate(`document.querySelector('.challenge-url').value`)
-  const { targetId } = await cdp.send('Target.createTarget', { url: copiedUrl, background: true })
-  const newPage = (await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()).find((tab) => tab.id === targetId)
-  const newSocket = new WebSocket(newPage.webSocketDebuggerUrl)
-  await new Promise((resolve, reject) => {
-    newSocket.addEventListener('open', resolve)
-    newSocket.addEventListener('error', reject)
-  })
-  const recipient = new CDP(newSocket)
+  const recipient = await openNewTab(copiedUrl)
   try {
-    let fresh = false
-    for (let i = 0; i < 40 && !fresh; i++) {
-      const { result } = await recipient.send('Runtime.evaluate', { expression: `
-        Boolean(document.querySelector('.challenge .editor-input')?.value.includes('web-demo-v2') && ${checks} === 0)`, returnByValue: true })
-      fresh = result.value === true
-      if (!fresh) await sleep(100)
-    }
-    check('a recipient in a fresh tab opens the initial fault', fresh)
+    check('a recipient in a fresh tab opens the initial fault', await waitForTab(recipient, `
+      document.querySelector('.challenge .editor-input')?.value.includes('web-demo-v2') && ${checks} === 0`))
   } finally {
-    newSocket.close()
-    await cdp.send('Target.closeTarget', { targetId })
+    recipient.socket.close()
+    await cdp.send('Target.closeTarget', { targetId: recipient.targetId })
   }
 
   await cdp.send('Page.navigate', { url: `${BASE}#/challenge/gpu-mig` })
@@ -1030,7 +1084,72 @@ spec:
     document.querySelector('.term-out').textContent.includes('workspace=course') &&
     document.querySelector('.editor-input').value.includes('course-only-draft')`))
 
-  console.log('\n[15] console hygiene')
+  console.log('\n[15] learning progress isolation and resume')
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 980, deviceScaleFactor: 1, mobile: false })
+  const go = async (path, selector) => {
+    await cdp.send('Page.navigate', { url: `${BASE}#${path}` })
+    if (!await waitFor(`!!document.querySelector(${JSON.stringify(selector)})`)) throw new Error(`route not loaded: ${path}`)
+  }
+  const webPodPresent = `[...document.querySelectorAll('.node-pods .pod-name')].some((el) => el.textContent === 'web-demo')`
+  const webPodPassed = `!!document.querySelector('#experiment-web-pod.done')`
+  const progressCount = `Number(document.querySelector('.summary-item strong')?.innerText.split('/')[0])`
+  await gotoChapter('pod')
+  await typeCommand('kubectl apply -f web-demo-pod.yaml')
+  if (!await waitFor(webPodPresent)) throw new Error('could not prepare the Pod before resetting learning progress')
+  const oldTab = await openNewTab(`${BASE}#/chapter/pod`)
+  try {
+    check('a new tab opens a separate cluster', await waitForTab(oldTab, `!!document.querySelector('.lab') && !(${webPodPresent})`))
+    await go('/progress', '.progress-page')
+    await evaluate(`document.querySelector('.progress-footer .danger').click()`)
+    check('reset clears the learning progress in the current tab', await waitFor(`${progressCount} === 0`))
+    await evaluateTab(oldTab, `location.hash = '#/progress'`)
+    check('an already open tab observes the progress reset', await waitForTab(oldTab, `${progressCount} === 0`))
+
+    await go('/chapter/pod', '#experiment-web-pod')
+    await typeCommand('kubectl get nodes')
+    check('a reset preserves the Pod but invalidates the old completion evidence',
+      await evaluate(`${webPodPresent} && !(${webPodPassed})`))
+
+    await go('/chapter/tenancy', '#experiments')
+    await typeCommand('kubectl apply -f tenant-a-app.yaml')
+    if (!await waitFor(`document.querySelectorAll('.service-row .svc-ep:not(.zero)').length >= 3`)) throw new Error('could not prepare the Service in another chapter')
+    await go('/chapter/service', '#experiment-create')
+    await sleep(650)
+    check('a Service left by another chapter does not complete the experiment', !await evaluate(`!!document.querySelector('#experiment-create.done')`))
+    await typeCommand('kubectl apply -f tenant-a-app.yaml')
+    check('doing the experiment in its own chapter completes it', await waitFor(`!!document.querySelector('#experiment-create.done')`))
+    check('new completion appears in the open progress tab', await waitForTab(oldTab, `${progressCount} >= 2`))
+
+    await evaluateTab(oldTab, `location.hash = '#/chapter/service'`)
+    check('the other tab still has its own empty Service workspace', await waitForTab(oldTab,
+      `!!document.querySelector('#experiment-create') && document.querySelectorAll('.service-row').length === 0`))
+    await reloadChapter()
+    check('visiting a chapter from a stale tab leaves both the first tab cluster and its completion intact',
+      await waitFor(`${webPodPresent} && !!document.querySelector('#experiment-create.done') && document.querySelectorAll('.service-row').length > 0`))
+  } finally {
+    oldTab.socket.close()
+    await cdp.send('Target.closeTarget', { targetId: oldTab.targetId })
+  }
+
+  await go('/curriculum', '.cur-labs a')
+  const gatewayLink = '.cur-labs a[href$="#experiment-gateway-route"]'
+  await evaluate(`document.querySelector('${gatewayLink}').click()`)
+  check('the curriculum links to the exact Gateway experiment', await waitFor(`
+    location.hash.endsWith('#experiment-gateway-route') && !!document.querySelector('#experiment-gateway-route')`))
+
+  await go('/chapter/pod#quiz', '#experiment-web-pod')
+  await evaluate(`document.querySelector('.quiz-card .quiz-option').click()`)
+  await waitFor(`!!document.querySelector('.quiz-block > .primary-btn')`)
+  await evaluate(`document.querySelector('.quiz-block > .primary-btn').click()`)
+  await waitFor(`document.querySelector('.quiz-count').innerText.startsWith('2 /')`)
+  await reloadChapter()
+  check('an unfinished quiz resumes at question two after refresh', await waitFor(`
+    document.querySelector('.quiz-count')?.innerText.startsWith('2 /') && document.querySelectorAll('.quiz-dot.done, .quiz-dot.bad').length === 1`))
+  await go('/', '.hero-actions .primary-btn')
+  check('the home continuation link takes the learner back to the unfinished quiz', await waitFor(`
+    document.querySelector('.hero-actions .primary-btn').getAttribute('href').endsWith('/pod#quiz')`))
+
+  console.log('\n[16] console hygiene')
   // The sandbox page probes http://127.0.0.1:8787 on mount (nothing listens there by
   // default) and the proxy answers 403 for a blocked command on purpose. Both show
   // up as network errors in the console log; anything else is a real regression.

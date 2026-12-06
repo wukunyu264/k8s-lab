@@ -1,4 +1,4 @@
-import { applyFile, cluster, deleteService, endpointsOf, findDeployment, findService, runningOfDeployment } from '../sim/cluster'
+import { actedOn, applyFile, cluster, deleteService, endpointsOf, findDeployment, findService, runningOfDeployment } from '../sim/cluster'
 import type { Chapter, Experiment } from './types'
 
 function serviceObservations(name: string, namespace: string, chapter = 'service') {
@@ -195,7 +195,9 @@ spec:
       check: () => {
         const svc = findService('tenant-a-web', 'tenant-a')
         const d = findDeployment('tenant-a-web', 'tenant-a')
-        return !!svc && !!d && endpointsOf(svc).length === 3 && runningOfDeployment(d).length === 3
+        return actedOn('service', 'apply', 'Service', 'tenant-a-web', 'tenant-a') &&
+          actedOn('service', 'apply', 'Deployment', 'tenant-a-web', 'tenant-a') &&
+          !!svc && !!d && endpointsOf(svc).length === 3 && runningOfDeployment(d).length === 3
       },
     },
     {
@@ -226,7 +228,7 @@ spec:
       },
       check: () => {
         const svc = findService('tenant-a-web', 'tenant-a')
-        return !!svc && endpointsOf(svc).length === 5
+        return actedOn('service', 'scale', 'Deployment', 'tenant-a-web', 'tenant-a', 5) && !!svc && endpointsOf(svc).length === 5
       },
     },
     {
@@ -309,7 +311,7 @@ spec:
       },
       check: () => {
         const svc = findService('tenant-a-public', 'tenant-a')
-        return !!svc && svc.type === 'LoadBalancer' && !!svc.externalIP
+        return actedOn('service', 'apply', 'Service', 'tenant-a-public', 'tenant-a') && !!svc && svc.type === 'LoadBalancer' && !!svc.externalIP
       },
     },
   ],

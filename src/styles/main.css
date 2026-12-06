@@ -4915,6 +4915,12 @@ code {
   line-height: 1.6;
 }
 
+.cur-labs a:hover,
+.cur-labs a:focus-visible {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 .cur-labs li::before {
   content: '▸';
   position: absolute;

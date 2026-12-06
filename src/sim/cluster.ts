@@ -6,6 +6,8 @@ import type {
   GpuMode,
   KDeployment,
   KEvent,
+  KGateway,
+  KHttpRoute,
   KNetworkPolicy,
   KNode,
   KPod,
@@ -23,11 +25,13 @@ import type {
   KTlsSecret,
   PodPhase,
   ResourceLimits,
+  ResourceAction,
   ResourceReq,
   Selection,
   TermLine,
 } from './types'
 import { findManifest, MANIFESTS, type ManifestFile } from './manifests'
+import { applyGateway, applyHttpRoute } from './gateway'
 
 export const TICK_MS = 500
 
@@ -138,6 +142,8 @@ export const cluster = reactive({
   quotas: [] as KQuota[],
   netpols: [] as KNetworkPolicy[],
   ingresses: [] as KIngress[],
+  gateways: [] as KGateway[],
+  httpRoutes: [] as KHttpRoute[],
   /** the ingress controller's Service owns ONE load balancer address, shared by every Ingress */
   ingressAddress: null as string | null,
   ingressClasses: [{ name: 'nginx', controller: 'k8s.io/ingress-nginx' }] as KIngressClass[],
@@ -168,6 +174,17 @@ export function recordObservation(chapter: string | undefined, observation: Expe
 
 export function observed(chapter: string, matches: (observation: ExperimentObservation) => boolean): boolean {
   return cluster.observations[chapter]?.some(matches) ?? false
+}
+
+export function actedOn(chapter: string, action: ResourceAction['action'], resource: string, name: string, namespace = 'default', value?: ResourceAction['value']) {
+  return observed(chapter, (entry) => entry.kind === 'resource-action' && entry.action === action &&
+    entry.resource === resource && entry.name === name && entry.namespace === namespace &&
+    (value === undefined || entry.value === value))
+}
+
+export function clearExperimentEvidence() {
+  cluster.observations = {}
+  cluster.serviceObservations.clear()
 }
 
 export function observeService(service: KService, chapter: string | undefined, observation: Partial<ServiceObservations>) {
@@ -890,9 +907,11 @@ function isEntryList(values: unknown, validValue: (value: unknown) => boolean): 
 export function restoreCluster(snapshot: unknown): boolean {
   if (!isRecord(snapshot) || !isRecord(snapshot.state) || !isRecord(snapshot.sequences)) return false
   const { state, sequences, serviceObservations, roundRobin } = snapshot
+  // Snapshots saved before the Gateway API lab have neither collection.
+  const savedState = { gateways: [], httpRoutes: [], ...state } as Record<string, unknown>
   if (!clusterSnapshotKeys.every((key) => {
     const current = cluster[key]
-    const value = state[key]
+    const value = savedState[key]
     if (Array.isArray(current)) {
       return Array.isArray(value) && value.every(key === 'namespaces' ? (entry) => typeof entry === 'string' : isRecord)
     }
@@ -909,7 +928,7 @@ export function restoreCluster(snapshot: unknown): boolean {
   if (!isEntryList(serviceObservations, (entries) => isRecord(entries) && Object.values(entries).every(isRecord)) ||
       !isEntryList(roundRobin, isCounter)) return false
 
-  Object.assign(cluster, Object.fromEntries(clusterSnapshotKeys.map((key) => [key, state[key]])))
+  Object.assign(cluster, Object.fromEntries(clusterSnapshotKeys.map((key) => [key, savedState[key]])))
   cluster.traffic = null
   cluster.serviceObservations = new Map(serviceObservations as [string, Record<string, ServiceObservations>][])
   rrCursor.clear()
@@ -1918,6 +1937,10 @@ export function applyDoc(doc: Record<string, any>, cause?: string): ApplyResult 
       return applyServiceDoc(doc)
     case 'Ingress':
       return applyIngressDoc(doc)
+    case 'Gateway':
+      return applyGateway(doc)
+    case 'HTTPRoute':
+      return applyHttpRoute(doc)
     case 'Issuer':
     case 'ClusterIssuer':
       return applyIssuerDoc(doc)
@@ -1937,7 +1960,7 @@ export function applyDoc(doc: Record<string, any>, cause?: string): ApplyResult 
   }
 }
 
-export function applyDocs(docs: Record<string, any>[], cause?: string): ApplyResult {
+export function applyDocs(docs: Record<string, any>[], cause?: string, chapter?: string): ApplyResult {
   if (!docs.length) {
     return { ok: false, lines: [{ text: 'error: no objects passed to apply', kind: 'err' }] }
   }
@@ -1947,11 +1970,19 @@ export function applyDocs(docs: Record<string, any>[], cause?: string): ApplyRes
     const res = applyDoc(doc, cause)
     lines.push(...res.lines)
     if (!res.ok) ok = false
+    else if (chapter) {
+      const deployment = ['Deployment', 'ReplicaSet', 'StatefulSet'].includes(doc.kind)
+      recordObservation(chapter, {
+        kind: 'resource-action', action: 'apply', resource: deployment ? 'Deployment' : doc.kind,
+        name: doc.metadata.name, namespace: doc.metadata.namespace ?? 'default',
+        value: deployment ? parseDeploymentDoc(doc).image : undefined,
+      })
+    }
   }
   return { ok, lines }
 }
 
-export function applyFile(path: string): ApplyResult {
+export function applyFile(path: string, chapter?: string): ApplyResult {
   const file = findManifest(path)
   if (!file) {
     return {
@@ -1962,7 +1993,7 @@ export function applyFile(path: string): ApplyResult {
       ],
     }
   }
-  const res = applyDocs(file.docs, `kubectl apply -f ${file.path}`)
+  const res = applyDocs(file.docs, `kubectl apply -f ${file.path}`, chapter)
   const first = file.docs[0]
   if (res.ok && first) {
     const ns = first?.metadata?.namespace ?? 'default'
@@ -2292,13 +2323,14 @@ export function resetCluster() {
   cluster.quotas.splice(0)
   cluster.netpols.splice(0)
   cluster.ingresses.splice(0)
+  cluster.gateways.splice(0)
+  cluster.httpRoutes.splice(0)
   cluster.ingressAddress = null
   cluster.issuers.splice(0)
   cluster.certificates.splice(0)
   cluster.tlsSecrets.splice(0)
   cluster.events.splice(0)
-  cluster.observations = {}
-  cluster.serviceObservations.clear()
+  clearExperimentEvidence()
   cluster.namespaces = ['default', 'tenant-a', 'tenant-b']
   cluster.selection = null
   cluster.traffic = null

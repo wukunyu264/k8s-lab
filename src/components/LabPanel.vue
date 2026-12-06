@@ -63,7 +63,7 @@ function onReset() {
     <div class="lab-pane">
       <TerminalPane v-show="labTab === 'terminal'" :chapter-slug="chapterSlug" />
       <YamlPane v-show="labTab === 'yaml'" />
-      <EditorPane v-show="labTab === 'editor'" />
+      <EditorPane v-show="labTab === 'editor'" :chapter-slug="chapterSlug" />
     </div>
   </section>
 </template>

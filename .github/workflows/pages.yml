@@ -39,6 +39,13 @@ jobs:
           pnpm test:sandbox
       - name: Build the website
         run: pnpm build
+      - name: Run browser regressions against the production build
+        run: |
+          pnpm preview --host 127.0.0.1 --strictPort > "$RUNNER_TEMP/k8slab-preview.log" 2>&1 &
+          preview_pid=$!
+          trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
+          curl --retry 10 --retry-connrefused --retry-delay 1 --fail --silent --show-error http://127.0.0.1:4173/ > /dev/null
+          LAB_URL=http://127.0.0.1:4173/ pnpm test:ui
       - name: Configure Pages
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
       - name: Upload the website

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import QuizCard from './QuizCard.vue'
-import { markQuizAnswer, markQuizDone, missedQuestions, quizResult } from '../composables/useProgress'
+import { markQuizAnswer, markQuizDone, missedQuestions, quizDraft, quizResult, saveQuizDraft } from '../composables/useProgress'
 import { l, t } from '../i18n'
 import type { Chapter } from '../content/types'
 
@@ -14,19 +14,37 @@ function selectedQuestions() {
 }
 
 const questions = ref(selectedQuestions())
-const index = ref(0)
-const answered = ref(false)
+const saved = props.review ? undefined : quizDraft(props.chapter)
+const index = ref(saved?.index ?? 0)
 const finished = ref(false)
-const results = ref<boolean[]>([])
+const responses = ref<number[][]>(saved?.responses.map((response) => Array.isArray(response) ? [...response] : []) ?? [])
+const results = ref<(boolean | null)[]>(saved?.results.map((result) => typeof result === 'boolean' ? result : null) ?? [])
+const answered = computed(() => typeof results.value[index.value] === 'boolean')
 
 const total = computed(() => questions.value.length)
 const score = computed(() => results.value.filter(Boolean).length)
 const best = computed(() => quizResult(props.chapter.slug))
 
-function onAnswered(correct: boolean) {
-  answered.value = true
+function saveAttempt() {
+  if (props.review) return
+  saveQuizDraft(props.chapter.slug, {
+    questionIds: questions.value.map((question) => question.id),
+    index: index.value,
+    responses: responses.value,
+    results: results.value,
+  })
+}
+
+function onSelect(response: number[]) {
+  responses.value[index.value] = response
+  saveAttempt()
+}
+
+function onAnswered(correct: boolean, response: number[]) {
+  responses.value[index.value] = response
   results.value[index.value] = correct
   markQuizAnswer(props.chapter.slug, questions.value[index.value].id, correct)
+  saveAttempt()
 }
 
 function next() {
@@ -36,15 +54,16 @@ function next() {
     return
   }
   index.value += 1
-  answered.value = false
+  saveAttempt()
 }
 
 function restart() {
   questions.value = selectedQuestions()
   index.value = 0
   results.value = []
-  answered.value = false
+  responses.value = []
   finished.value = false
+  if (!props.review) saveQuizDraft(props.chapter.slug)
 }
 
 const allCorrect = computed(() => score.value === total.value)
@@ -85,6 +104,9 @@ const allCorrect = computed(() => score.value === total.value)
         :question="questions[index]"
         :index="index + 1"
         :total="total"
+        :response="responses[index] ?? []"
+        :result="results[index] ?? null"
+        @select="onSelect"
         @answered="onAnswered"
       />
       <button v-if="answered" class="primary-btn" @click="next">

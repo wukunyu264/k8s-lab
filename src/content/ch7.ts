@@ -1,19 +1,50 @@
-import { findIngress, findService, observed } from '../sim/cluster'
-import type { Chapter } from './types'
+import { actedOn, findIngress, findService, observed } from '../sim/cluster'
+import { findHttpRoute, httpRouteStatus } from '../sim/gateway'
+import { GATEWAY_HOST, GATEWAY_PATH } from '../sim/manifests'
+import type { Chapter, Experiment } from './types'
 
 function observedShopResponse(status: number) {
   return observed('ingress', (entry) => entry.kind === 'ingress-request' &&
     entry.scheme === 'http' && entry.host === 'shop.sim.k8slab.io' && entry.path === '/shop' && entry.status === status)
 }
 
+const gatewayRequest = `kubectl exec deploy/web-demo -- curl http://${GATEWAY_HOST}${GATEWAY_PATH}`
+const gatewaySteps: NonNullable<Experiment['steps']> = [
+  {
+    label: { zh: '创建 Gateway 并绑定 HTTPRoute', en: 'Deploy the Gateway and attach the HTTPRoute' },
+    check: () => {
+      const route = findHttpRoute('web-route')
+      return !!route && route.parent === 'web-gateway' && httpRouteStatus(route).accepted &&
+        actedOn('ingress', 'apply', 'Gateway', 'web-gateway') && actedOn('ingress', 'apply', 'HTTPRoute', 'web-route')
+    },
+  },
+  {
+    label: { zh: '查到 ResolvedRefs 为 False，并复现 HTTP 500', en: 'Inspect ResolvedRefs=False and reproduce HTTP 500' },
+    check: () => observed('ingress', (entry) => entry.kind === 'gateway-inspection' && entry.route === 'web-route' &&
+      entry.namespace === 'default' && entry.accepted && !entry.refsResolved) &&
+      observed('ingress', (entry) => entry.kind === 'gateway-request' && entry.route === 'web-route' &&
+        entry.namespace === 'default' && entry.host === GATEWAY_HOST && entry.path === GATEWAY_PATH && entry.status === 500),
+  },
+  {
+    label: { zh: '修复后端引用，经当前路由收到 HTTP 200', en: 'Repair the backend reference and receive HTTP 200 through the current route' },
+    check: () => {
+      const route = findHttpRoute('web-route')
+      return !!route && route.backend === 'web-demo' && httpRouteStatus(route).refsResolved &&
+        observed('ingress', (entry) => entry.kind === 'gateway-request' && entry.route === route.name &&
+          entry.namespace === route.namespace && entry.revision === route.revision &&
+          entry.host === GATEWAY_HOST && entry.path === GATEWAY_PATH && entry.status === 200)
+    },
+  },
+]
+
 export const chapterIngress: Chapter = {
   slug: 'ingress',
   index: 7,
-  minutes: 15,
-  title: { zh: 'Ingress 与 SLB：一个入口，很多域名', en: 'Ingress and load balancers: one door, many domains' },
+  minutes: 22,
+  title: { zh: 'Ingress 与 Gateway API', en: 'Ingress and Gateway API' },
   subtitle: {
-    zh: '域名怎么走进集群：路由规则、404 与 503 的区别',
-    en: 'How a domain gets into the cluster: routing rules, and why 404 and 503 mean different things',
+    zh: '跟踪请求从入口到 Pod，再用 Gateway 和 HTTPRoute 配置与排查同一个 Web 应用。',
+    en: 'Trace requests from the entry point to a Pod, then configure and debug a Gateway and HTTPRoute for the same web app.',
   },
   sections: [
     {
@@ -140,6 +171,28 @@ spec:
         ],
       },
     },
+    {
+      id: 'gateway-api',
+      heading: { zh: 'Gateway API 的入口、路由和后端', en: 'Gateway API listeners, routes, and backends' },
+      body: {
+        zh: [
+          'Ingress-NGINX 控制器已于 2026 年 3 月退役。前面的 Ingress 实验用于看懂和排查现有配置。新项目可以用 Kubernetes 推荐的 Gateway API。',
+          'GatewayClass 指定控制器，Gateway 声明监听器，HTTPRoute 通过 parentRefs 绑定入口，通过 backendRefs 转发到 Service。',
+          '本实验的 HTTPRoute 会被监听器接受，但它引用了一个不存在的 Service。用 describe 区分 Accepted=True 和 ResolvedRefs=False，再根据 HTTP 500 检查后端引用。',
+          '模拟器预置了 k8slab GatewayClass，实验使用同一命名空间中的单个 HTTP 监听器、路径规则和 Service 后端。真实集群需要安装支持 Gateway API 的控制器和 CRD。',
+        ],
+        en: [
+          'The Ingress NGINX controller retired in March 2026. The preceding Ingress labs cover existing deployments. For new setups, Kubernetes recommends Gateway API.',
+          'A GatewayClass selects a controller, a Gateway declares a listener, and an HTTPRoute attaches with parentRefs and forwards to a Service with backendRefs.',
+          'The listener accepts the initial HTTPRoute, but the route refers to a missing Service. Use describe to compare Accepted=True with ResolvedRefs=False and trace the HTTP 500 to the backend reference.',
+          'The simulator provides a k8slab GatewayClass for a single HTTP listener, path rule, and Service backend in the same namespace. A real cluster needs a compatible controller and the Gateway API CRDs.',
+        ],
+      },
+      reference: {
+        title: { zh: 'Gateway API 官方 HTTP 路由指南', en: 'Official Gateway API HTTP routing guide' },
+        url: 'https://gateway-api.sigs.k8s.io/guides/user-guides/http-routing/',
+      },
+    },
   ],
   experiments: [
     {
@@ -156,7 +209,7 @@ spec:
       },
       check: () => {
         const ingress = findIngress('tenant-a-shop', 'tenant-a')
-        return !!ingress && !!ingress.address && ingress.rules.some((r) => r.host === 'shop.sim.k8slab.io')
+        return actedOn('ingress', 'apply', 'Ingress', 'tenant-a-shop', 'tenant-a') && !!ingress && !!ingress.address && ingress.rules.some((r) => r.host === 'shop.sim.k8slab.io')
       },
     },
     {
@@ -222,7 +275,7 @@ spec:
       check: () => {
         const svc = findService('tenant-a-public', 'tenant-a')
         const ingress = findIngress('tenant-a-shop', 'tenant-a')
-        return !!svc?.externalIP && !!ingress?.address && svc.externalIP !== ingress.address
+        return actedOn('ingress', 'apply', 'Service', 'tenant-a-public', 'tenant-a') && !!svc?.externalIP && !!ingress?.address && svc.externalIP !== ingress.address
       },
     },
     {
@@ -240,8 +293,30 @@ spec:
       check: () => {
         const a = findIngress('tenant-a-shop', 'tenant-a')
         const b = findIngress('tenant-b-shop', 'tenant-b')
-        return !!a?.address && !!b?.address && a.address === b.address
+        return actedOn('ingress', 'apply', 'Ingress', 'tenant-b-shop', 'tenant-b') && !!a?.address && !!b?.address && a.address === b.address
       },
+    },
+    {
+      id: 'gateway-route',
+      title: { zh: 'Gateway API · 修好 HTTPRoute 的后端引用', en: 'Gateway API · Repair an HTTPRoute backend reference' },
+      goal: {
+        zh: '启动 Web 应用并应用 Gateway 和 HTTPRoute。检查路由状态，复现 HTTP 500，在编辑器中修复后端名称，再验证 HTTP 200。',
+        en: 'Start the web app and apply the Gateway and HTTPRoute. Inspect the route, reproduce HTTP 500, fix the backend name in the editor, and verify HTTP 200.',
+      },
+      commands: [
+        'kubectl apply -f web-demo-deploy.yaml',
+        'kubectl apply -f web-demo-service.yaml',
+        'kubectl apply -f web-gateway.yaml',
+        'kubectl apply -f web-httproute-broken.yaml',
+        'kubectl describe httproute web-route',
+        gatewayRequest,
+      ],
+      hint: {
+        zh: '等 Web 副本运行后请求 /shop。在 YAML 编辑器载入 web-httproute-broken.yaml，比对 backendRefs[0].name 与 kubectl get svc 中的名称。应用后再次请求 /shop。',
+        en: 'Wait for the web replicas before requesting /shop. Load web-httproute-broken.yaml in the YAML editor and compare backendRefs[0].name with kubectl get svc. Apply and request /shop again.',
+      },
+      steps: gatewaySteps,
+      check: () => gatewaySteps.every((step) => step.check()),
     },
   ],
   quiz: [

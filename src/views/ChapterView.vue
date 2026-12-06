@@ -10,7 +10,7 @@ import QuizRunner from '../components/QuizRunner.vue'
 import SchedulerAnim from '../components/SchedulerAnim.vue'
 import TlsRenewalAnim from '../components/TlsRenewalAnim.vue'
 import { chapterBySlug, chapters } from '../content'
-import { chapterStats, markVisited } from '../composables/useProgress'
+import { chapterStats, experimentAnchor, markExperimentVisited, markVisited, progress } from '../composables/useProgress'
 import { l, ll, t } from '../i18n'
 import { highlightYaml } from '../sim/yaml'
 
@@ -21,6 +21,11 @@ const quizReview = computed(() => typeof route.query.review === 'string' ? route
 const stats = computed(() =>
   chapter.value ? chapterStats(chapter.value) : { done: 0, total: 0, pct: 0, complete: false, quiz: undefined, quizDone: false, finished: false },
 )
+
+watch([chapter, () => route.hash], ([ch, hash]) => {
+  const experiment = ch?.experiments.find((entry) => hash === `#${experimentAnchor(entry.id)}`)
+  if (ch && experiment) markExperimentVisited(ch.slug, experiment.id)
+}, { immediate: true })
 
 const nextChapter = computed(() => {
   if (!chapter.value) return undefined
@@ -116,7 +121,7 @@ watch(
 
     <div class="chapter-tail">
       <ExperimentList :chapter="chapter" />
-      <QuizRunner :key="quizReview" :chapter="chapter" :review="quizReview" />
+      <QuizRunner :key="`${quizReview}:${progress.generation}`" :chapter="chapter" :review="quizReview" />
 
       <nav class="chapter-nav">
         <RouterLink to="/" class="ghost-btn">{{ t('nav.backHome') }}</RouterLink>

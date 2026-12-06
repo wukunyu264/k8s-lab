@@ -3,25 +3,16 @@ import { computed, ref, watch } from 'vue'
 import { l, t } from '../i18n'
 import type { QuizQuestion } from '../content/types'
 
-const props = defineProps<{ question: QuizQuestion; index: number; total: number }>()
-const emit = defineEmits<{ (e: 'answered', correct: boolean): void }>()
+const props = defineProps<{ question: QuizQuestion; index: number; total: number; response: number[]; result: boolean | null }>()
+const emit = defineEmits<{ select: [response: number[]]; answered: [correct: boolean, response: number[]] }>()
 
-const chosen = ref<number | null>(null)
-const selected = ref<number[]>([])
-const order = ref<number[]>([])
-const revealed = ref(false)
+const revealed = ref(props.result !== null)
+const selected = ref([...props.response])
+const chosen = computed(() => selected.value[0] ?? null)
+const order = selected
 
-watch(
-  () => props.question,
-  () => {
-    chosen.value = null
-    selected.value = []
-    order.value = []
-    revealed.value = false
-  },
-  { immediate: true },
-)
-
+watch(() => props.response, (response) => { selected.value = [...response] })
+watch(() => props.result, (result) => { revealed.value = result !== null })
 const isCorrect = computed(() => {
   const q = props.question
   if (q.type === 'choice') return chosen.value === q.answer
@@ -51,29 +42,24 @@ const shuffled = computed(() => {
 
 function pickChoice(i: number) {
   if (revealed.value) return
-  chosen.value = i
-  revealed.value = true
-  emit('answered', props.question.type === 'choice' && i === props.question.answer)
+  selected.value = [i]
+  submit()
 }
 
 function toggleMulti(i: number) {
   if (revealed.value) return
   selected.value = selected.value.includes(i) ? selected.value.filter((x) => x !== i) : [...selected.value, i]
+  emit('select', selected.value)
 }
 
 function pickOrder(itemIndex: number) {
-  if (revealed.value) return
-  if (order.value.includes(itemIndex)) {
-    order.value = order.value.filter((x) => x !== itemIndex)
-    return
-  }
-  order.value = [...order.value, itemIndex]
+  toggleMulti(itemIndex)
 }
 
 function submit() {
   if (revealed.value) return
   revealed.value = true
-  emit('answered', isCorrect.value)
+  emit('answered', isCorrect.value, selected.value)
 }
 
 const canSubmit = computed(() => {

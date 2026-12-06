@@ -1,5 +1,11 @@
-import { cluster, findCertificate, findIssuer, findTlsSecret } from '../sim/cluster'
+import { findCertificate, findIssuer, findTlsSecret, observed } from '../sim/cluster'
 import type { Chapter } from './types'
+
+function observedShopTls(result: 'success' | 'host-mismatch') {
+  return observed('tls', (entry) => entry.kind === 'ingress-request' &&
+    entry.scheme === 'https' && entry.host === 'shop.sim.k8slab.io' && entry.path === '/shop' &&
+    (result === 'success' ? entry.status === 200 : entry.hostMismatch))
+}
 
 export const chapterTls: Chapter = {
   slug: 'tls',
@@ -221,7 +227,7 @@ spec:
         zh: '如果还没建过 Ingress，先跑第一条。成功的响应里会写证书的到期日。',
         en: 'Run the first command if you have no Ingress yet. A successful response includes the certificate expiry date.',
       },
-      check: () => cluster.stats.httpsServed,
+      check: () => observedShopTls('success'),
     },
     {
       id: 'wrong-host',
@@ -239,7 +245,7 @@ spec:
         zh: '注意 certificate 依然是 Ready —— cert-manager 只管签发。错的是 dnsNames，只有真正握手时才会暴露。',
         en: 'The Certificate stays Ready — cert-manager only issues. The wrong part is dnsNames, and only a real handshake reveals it.',
       },
-      check: () => cluster.stats.sawCertHostMismatch,
+      check: () => observedShopTls('host-mismatch'),
     },
     {
       id: 'renew',
@@ -257,7 +263,11 @@ spec:
         zh: '第一条把域名改回正确的；第二条是模拟器专用命令，把到期时间挪近；然后看 expires 变成 90d。',
         en: 'The first command fixes the name; the second is simulator-only and pulls expiry close; then watch expires go back to 90d.',
       },
-      check: () => cluster.stats.certRenewed,
+      check: () => {
+        const cert = findCertificate('shop-cert', 'tenant-a')
+        return !!cert && cert.phase === 'Ready' && observed('tls', (entry) =>
+          entry.kind === 'certificate-expiry' && entry.uid === cert.uid && cert.renewals > entry.renewals)
+      },
     },
     {
       id: 'bad-issuer',
@@ -271,11 +281,16 @@ spec:
         zh: 'describe 的 Message 会直接写 issuer not found —— 这是 cert-manager 最好用的一个字段。',
         en: 'describe prints "not found" in Message — the single most useful field cert-manager gives you.',
       },
-      check: () => cluster.stats.sawIssuerMissing,
+      check: () => {
+        const cert = findCertificate('shop-cert-broken', 'tenant-a')
+        return !!cert && cert.phase === 'Failed' && !findIssuer(cert.issuerName, cert.issuerKind, cert.namespace)
+      },
     },
   ],
   quiz: [
     {
+      id: 'certificate-secret',
+      experimentId: 'issue',
       type: 'choice',
       q: {
         zh: 'cert-manager 签发好的证书存在哪里？',
@@ -293,6 +308,8 @@ spec:
       },
     },
     {
+      id: 'tls-failure-reasons',
+      experimentId: 'wrong-host',
       type: 'multi',
       q: {
         zh: 'https 访问报错，下面哪些是常见原因？',
@@ -311,6 +328,8 @@ spec:
       },
     },
     {
+      id: 'certificate-issuance-order',
+      experimentId: 'issue',
       type: 'order',
       q: {
         zh: '把 cert-manager 签发一张证书的过程按顺序排好。',

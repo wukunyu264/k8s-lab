@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { nextTick, onMounted, onUnmounted, ref, toRefs } from 'vue'
 import { completionsFor, exec } from '../sim/kubectl'
 import { terminalFocus, terminalRunner, terminalWriter } from '../sim/bus'
 import { locale, t } from '../i18n'
+import { appendTerminalLines, rememberTerminalCommand, terminalSession } from '../sim/session'
 import type { TermLine } from '../sim/types'
 
-const lines = ref<TermLine[]>([])
+const props = defineProps<{ chapterSlug: string }>()
+const session = terminalSession(props.chapterSlug, welcome)
+const { lines, history } = toRefs(session)
 const input = ref('')
-const history = ref<string[]>([])
 const histIndex = ref(-1)
 const scroller = ref<HTMLElement | null>(null)
 const inputEl = ref<HTMLInputElement | null>(null)
@@ -19,9 +21,9 @@ const quick = [
   'ls',
 ]
 
-function welcome() {
+function welcome(): TermLine[] {
   const zh = locale.value === 'zh'
-  lines.value = [
+  return [
     { text: 'Kubernetes Lab — simulated cluster (control plane v1.31.2)', kind: 'heading' },
     {
       text: zh
@@ -44,10 +46,10 @@ function scroll() {
 }
 
 function execute(raw: string) {
-  const res = exec(raw)
+  const res = exec(raw, props.chapterSlug)
   if (res.clear) lines.value = []
-  else lines.value.push(...res.lines)
-  if (history.value[history.value.length - 1] !== raw) history.value.push(raw)
+  else appendTerminalLines(session, res.lines)
+  rememberTerminalCommand(session, raw)
   histIndex.value = -1
   scroll()
 }
@@ -56,13 +58,13 @@ function submit() {
   const raw = input.value.trim()
   input.value = ''
   if (!raw) return
-  lines.value.push({ text: `$ ${raw}`, kind: 'cmd' })
+  appendTerminalLines(session, [{ text: `$ ${raw}`, kind: 'cmd' }])
   execute(raw)
 }
 
 function run(cmd: string) {
   input.value = ''
-  lines.value.push({ text: `$ ${cmd}`, kind: 'cmd' })
+  appendTerminalLines(session, [{ text: `$ ${cmd}`, kind: 'cmd' }])
   execute(cmd)
 }
 
@@ -96,7 +98,7 @@ function complete() {
     while (!m.startsWith(prefix)) prefix = prefix.slice(0, -1)
   }
   input.value = prefix
-  lines.value.push({ text: matches.join('    '), kind: 'muted' })
+  appendTerminalLines(session, [{ text: matches.join('    '), kind: 'muted' }])
   scroll()
 }
 
@@ -109,14 +111,14 @@ function clear() {
 }
 
 onMounted(() => {
-  welcome()
   terminalRunner.value = run
   terminalFocus.value = focus
   terminalWriter.value = (newLines) => {
-    lines.value.push(...newLines)
+    appendTerminalLines(session, newLines)
     scroll()
   }
   if (window.innerWidth > 900) focus()
+  scroll()
 })
 
 onUnmounted(() => {

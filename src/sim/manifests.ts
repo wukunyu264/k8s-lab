@@ -60,7 +60,11 @@ const deploymentDoc = (
 ): Record<string, any> => {
   const labels = { app: name, tenant: namespace, ...(io.labels ?? {}) }
   const resources: Record<string, any> = {
-    limits: { cpu: io.cpu, memory: io.mem, [io.gpuResource ?? 'nvidia.com/gpu']: io.gpu ?? 0 },
+    limits: {
+      cpu: io.cpu,
+      memory: io.mem,
+      ...(io.gpu ? { [io.gpuResource ?? 'nvidia.com/gpu']: io.gpu } : {}),
+    },
   }
   if (io.requests) {
     resources.requests = {
@@ -192,7 +196,34 @@ const netpolDoc = (name: string, namespace: string, appLabel: string, allowFrom:
   },
 })
 
+const webDemoImage = 'nginx:alpine'
+
 export const MANIFESTS: ManifestFile[] = [
+  {
+    path: 'web-demo-pod.yaml',
+    note: { zh: '入门练习使用的纯 CPU Web Pod。', en: 'CPU-only web Pod for the introductory exercise.' },
+    docs: [{
+      apiVersion: 'v1',
+      kind: 'Pod',
+      metadata: { name: 'web-demo', namespace: 'default', labels: { app: 'web-demo-pod' } },
+      spec: { containers: [{ name: 'web', image: webDemoImage, ports: [{ containerPort: 80 }] }] },
+    }],
+  },
+  {
+    path: 'web-demo-deploy.yaml',
+    note: { zh: '让同一个 Web 镜像保持两个副本。', en: 'Keep two replicas of the same web image running.' },
+    docs: [deploymentDoc('web-demo', 'default', 2, webDemoImage, { cpu: '100m', mem: '64Mi', port: 80 })],
+  },
+  {
+    path: 'web-demo-service.yaml',
+    note: { zh: '通过 ClusterIP 访问入门练习的 Web 应用。', en: 'Reach the introductory web app through a ClusterIP Service.' },
+    docs: [serviceDoc('web-demo', 'default', { app: 'web-demo' }, 80, 80)],
+  },
+  {
+    path: 'web-repair.yaml',
+    note: { zh: 'Service 独立排障挑战的初始清单。', en: 'Starting manifest for the independent Service troubleshooting challenge.' },
+    docs: [serviceDoc('web-repair', 'default', { app: 'web-demo-v2' }, 80, 80)],
+  },
   /* ------------------------------- chapter 1 ------------------------------- */
   {
     path: 'tenant-a-pod.yaml',

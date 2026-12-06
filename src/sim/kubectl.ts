@@ -34,8 +34,11 @@ import {
   labelNode,
   netpolsIn,
   nodeUsage,
+  observeService,
+  parseUrl,
   podsOfDeployment,
   quotaUsage,
+  recordObservation,
   rolloutState,
   rolloutUndo,
   runningOfDeployment,
@@ -189,7 +192,11 @@ function nsOf(flags: Record<string, string | true>): string | undefined {
 }
 
 function allNamespaces(flags: Record<string, string | true>): boolean {
-  return flags.A === true || flags['all-namespaces'] === true || flags.all === true
+  return flags.A === true || flags['all-namespaces'] === true || flags['all-namespaces'] === 'true' || flags.all === true
+}
+
+function showLabels(flags: Record<string, string | true>): boolean {
+  return flags['show-labels'] === true || flags['show-labels'] === 'true'
 }
 
 function isWide(flags: Record<string, string | true>): boolean {
@@ -224,6 +231,7 @@ function getPods(flags: Record<string, string | true>): TermLine[] {
   const ns = nsOf(flags)
   const all = allNamespaces(flags)
   const wide = isWide(flags)
+  const withLabels = showLabels(flags)
   const pods = cluster.pods.filter((p) => all || p.namespace === (ns ?? 'default'))
   if (!pods.length) {
     const lines: TermLine[] = emptyish(`No resources found in ${ns ?? 'default'} namespace.`)
@@ -240,6 +248,7 @@ function getPods(flags: Record<string, string | true>): TermLine[] {
     'RESTARTS',
     'AGE',
     ...(wide ? ['GPU', 'NODE'] : []),
+    ...(withLabels ? ['LABELS'] : []),
   ]
   const rows = pods
     .slice()
@@ -254,6 +263,7 @@ function getPods(flags: Record<string, string | true>): TermLine[] {
       ...(wide
         ? [p.req.gpu ? `${p.req.gpu}×${shortRes(p.req.gpuResource)}` : '-', p.node ?? '<none>']
         : []),
+      ...(withLabels ? [Object.entries(p.labels).map(([key, value]) => `${key}=${value}`).join(',') || '<none>'] : []),
     ])
   const lines = table(headers, rows)
   const stuck = pods.filter((p) => p.phase === 'Pending' && p.message)
@@ -290,9 +300,13 @@ function getDeployments(flags: Record<string, string | true>): TermLine[] {
   return lines
 }
 
-function getNodes(flags: Record<string, string | true>): TermLine[] {
+function getNodes(flags: Record<string, string | true>, names: string[] = [], chapter?: string): TermLine[] {
   const wide = isWide(flags)
-  const withLabels = flags['show-labels'] === true
+  const withLabels = showLabels(flags)
+  const missing = names.find((name) => !cluster.nodes.some((node) => node.name === name))
+  if (missing) return [out(`Error from server (NotFound): nodes "${missing}" not found`, 'err')]
+  const nodes = names.length ? cluster.nodes.filter((node) => names.includes(node.name)) : cluster.nodes
+  if (!names.length && nodes.length) recordObservation(chapter, { kind: 'node-list', labels: withLabels })
   const headers = [
     'NAME',
     'STATUS',
@@ -302,7 +316,7 @@ function getNodes(flags: Record<string, string | true>): TermLine[] {
     ...(wide ? ['GPU (units)', 'CPU', 'MEMORY'] : []),
     ...(withLabels ? ['LABELS'] : []),
   ]
-  const rows = cluster.nodes.map((n) => {
+  const rows = nodes.map((n) => {
     const u = nodeUsage(n)
     const tainted = n.taints.length ? ' (tainted)' : ''
     return [
@@ -422,9 +436,10 @@ function kv(label: string, value: string): TermLine {
   return out(`${label.padEnd(19)}${value}`)
 }
 
-function describePod(name: string, ns: string | undefined): TermLine[] {
-  const pod = findPod(name, ns) ?? findPod(name)
+function describePod(name: string, ns: string | undefined, chapter?: string): TermLine[] {
+  const pod = findPod(name, ns)
   if (!pod) return [out(`Error from server (NotFound): pods "${name}" not found`, 'err')]
+  recordObservation(chapter, { kind: 'pod-description', name, namespace: pod.namespace, phase: pod.phase, message: pod.message })
   setSelection({ kind: 'pod', name: pod.name, namespace: pod.namespace })
   const lines: TermLine[] = []
   lines.push(out(`Name:               ${pod.name}`, 'heading'))
@@ -506,10 +521,12 @@ function containerState(pod: KPod): string {
   }
 }
 
-function describeNode(name: string): TermLine[] {
+function describeNode(name: string, chapter?: string): TermLine[] {
   const node = cluster.nodes.find((n) => n.name === name)
   if (!node) return [out(`Error from server (NotFound): nodes "${name}" not found`, 'err')]
   cluster.stats.describedNode = true
+  const gpuPodUids = [...new Set(node.gpuOwner.filter((uid): uid is string => uid !== null))]
+  recordObservation(chapter, { kind: 'node-description', gpuPodUids, name, gpuResource: node.gpu ? gpuResourceOf(node) : undefined })
   setSelection({ kind: 'node', name: node.name })
   const u = nodeUsage(node)
   const lines: TermLine[] = []
@@ -614,9 +631,10 @@ function describeDeployment(name: string, ns: string | undefined): TermLine[] {
   return lines
 }
 
-function describeService(name: string, ns: string | undefined): TermLine[] {
-  const svc = findService(name, ns) ?? findService(name)
+function describeService(name: string, ns: string | undefined, chapter?: string): TermLine[] {
+  const svc = findService(name, ns ?? 'default')
   if (!svc) return [out(`Error from server (NotFound): services "${name}" not found`, 'err')]
+  observeService(svc, chapter, { described: true })
   setSelection({ kind: 'service', name: svc.name, namespace: svc.namespace })
   const eps = endpointsOf(svc)
   const lines: TermLine[] = []
@@ -699,7 +717,7 @@ function helpLines(): TermLine[] {
   ]
 }
 
-function kubectlGet(args: string[]): TermLine[] {
+function kubectlGet(args: string[], chapter?: string): TermLine[] {
   const { flags, positional } = parseArgs(args)
   if (!positional.length) {
     return [
@@ -718,7 +736,8 @@ function kubectlGet(args: string[]): TermLine[] {
       ...getNodes({}),
     ]
   }
-  const kind = resKind(positional[0])
+  const target = targetOf(positional)
+  const kind = resKind(target.kind) === 'node' ? 'node' : resKind(positional[0])
   if (!kind) {
     return [
       out(`error: the server doesn't have a resource type "${positional[0]}"`, 'err'),
@@ -731,12 +750,14 @@ function kubectlGet(args: string[]): TermLine[] {
     case 'deployment':
       return getDeployments(flags)
     case 'node':
-      return getNodes(flags)
+      return getNodes(flags, target.names, chapter)
     case 'service':
       return getServices(flags)
     case 'quota':
+      if (allNamespaces(flags) && !target.names.length) recordObservation(chapter, { kind: 'policy-list', resource: 'quota' })
       return getQuotas(flags)
     case 'netpol':
+      if (allNamespaces(flags) && !target.names.length) recordObservation(chapter, { kind: 'policy-list', resource: 'netpol' })
       return getNetpols(flags)
     case 'endpoints':
       return getEndpoints(flags)
@@ -757,7 +778,7 @@ function kubectlGet(args: string[]): TermLine[] {
   }
 }
 
-function kubectlDescribe(args: string[]): TermLine[] {
+function kubectlDescribe(args: string[], chapter?: string): TermLine[] {
   const { flags, positional } = parseArgs(args)
   const { kind, names } = targetOf(positional)
   if (!kind || !names.length) {
@@ -770,13 +791,13 @@ function kubectlDescribe(args: string[]): TermLine[] {
   const name = names[0]
   switch (resKind(kind)) {
     case 'pod':
-      return describePod(name, ns)
+      return describePod(name, ns, chapter)
     case 'node':
-      return describeNode(name)
+      return describeNode(name, chapter)
     case 'deployment':
       return describeDeployment(name, ns)
     case 'service':
-      return describeService(name, ns)
+      return describeService(name, ns, chapter)
     case 'quota':
       return describeQuota(name, ns)
     case 'ingress':
@@ -805,7 +826,7 @@ function kubectlApply(args: string[]): TermLine[] {
   return res.lines
 }
 
-function kubectlDelete(args: string[]): TermLine[] {
+function kubectlDelete(args: string[], chapter?: string): TermLine[] {
   const { flags, positional } = parseArgs(args)
   const { kind, names } = targetOf(positional)
   if (!kind || !names.length) {
@@ -820,11 +841,19 @@ function kubectlDelete(args: string[]): TermLine[] {
     switch (resKind(kind)) {
       case 'pod': {
         const res = deletePod(name, ns)
+        if (res.pod) {
+          const { namespace, owner, phase } = res.pod
+          recordObservation(chapter, { kind: 'pod-deletion', name, namespace, owner, phase })
+        }
         lines.push(res.ok ? out(`pod "${name}" deleted`, 'ok') : out(`Error from server (NotFound): pods "${name}" not found`, 'err'))
         break
       }
       case 'deployment': {
+        const deployment = findDeployment(name, ns)
         const res = deleteDeployment(name, ns)
+        if (res.ok && deployment) {
+          recordObservation(chapter, { kind: 'deployment-deletion', name, namespace: deployment.namespace })
+        }
         lines.push(
           res.ok
             ? out(`deployment.apps "${name}" deleted`, 'ok')
@@ -1041,7 +1070,7 @@ function describeCertificate(name: string, ns: string | undefined): TermLine[] {
   return lines
 }
 
-function kubectlSimulate(args: string[]): TermLine[] {
+function kubectlSimulate(args: string[], chapter?: string): TermLine[] {
   const { flags, positional } = parseArgs(args)
   const [what, ...rest] = positional
   if (what !== 'certificate-expiry') {
@@ -1052,15 +1081,18 @@ function kubectlSimulate(args: string[]): TermLine[] {
   }
   const name = rest.join(' ')
   if (!name) return [out('error: expected a certificate name', 'err')]
-  const res = simulateCertificateExpiry(name, nsOf(flags))
+  const namespace = nsOf(flags)
+  const cert = findCertificate(name, namespace)
+  const res = simulateCertificateExpiry(name, namespace)
   if (!res.ok) return [out(`Error from server (NotFound): ${res.error}`, 'err')]
+  if (cert) recordObservation(chapter, { kind: 'certificate-expiry', uid: cert.uid, renewals: cert.renewals })
   return [
     out(`certificate/${name} now expires in 5 days`, 'ok'),
     out('cert-manager renews at 30 days before expiry, so watch `kubectl get certificate -n <ns>`', 'muted'),
   ]
 }
 
-function kubectlRollout(args: string[]): TermLine[] {
+function kubectlRollout(args: string[], chapter?: string): TermLine[] {
   const { flags, positional } = parseArgs(args)
   const sub = positional[0]
   const { kind, names } = targetOf(positional.slice(1))
@@ -1117,6 +1149,9 @@ function kubectlRollout(args: string[]): TermLine[] {
     const raw = flags['to-revision']
     const res = rolloutUndo(d.name, d.namespace, typeof raw === 'string' ? Number(raw) : undefined)
     if (!res.ok) return [out(`error: ${res.error}`, 'err')]
+    recordObservation(chapter, {
+      kind: 'rollout-undo', name: d.name, namespace: d.namespace, createdAt: d.createdAt, revision: d.revision,
+    })
     return [
       out(`deployment.apps/${d.name} rolled back`, 'ok'),
       out(`restored revision ${res.revision} (${d.image}) — the old ReplicaSet is active again`, 'muted'),
@@ -1167,7 +1202,7 @@ function kubectlLogs(args: string[]): TermLine[] {
   return pod.logs.map((l) => out(l, 'muted'))
 }
 
-function kubectlExec(args: string[]): TermLine[] {
+function kubectlExec(args: string[], chapter?: string): TermLine[] {
   const dashIndex = args.indexOf('--')
   const head = dashIndex >= 0 ? args.slice(0, dashIndex) : args
   const tail = dashIndex >= 0 ? args.slice(dashIndex + 1) : []
@@ -1204,11 +1239,16 @@ function kubectlExec(args: string[]): TermLine[] {
     ]
   }
   const target = command.replace(/^curl\s+/, '').trim().split(/\s+/)[0]
-  const routed = curlTarget(pod, target)
+  const routed = curlTarget(pod, target, chapter)
   const lines: TermLine[] = [out(`Defaulted container "trainer" out of: trainer`, 'muted')]
 
   if (routed.kind === 'ingress') {
     const res = routed.result
+    if (res.ingress) {
+      recordObservation(chapter, {
+        kind: 'ingress-request', ...parseUrl(target), status: res.status, hostMismatch: res.hostMismatch === true,
+      })
+    }
     for (const line of res.lines) {
       lines.push(out(line, line.startsWith('curl:') ? 'err' : !res.ok && res.status >= 400 ? 'warn' : undefined))
     }
@@ -1237,6 +1277,12 @@ function kubectlExec(args: string[]): TermLine[] {
   }
 
   const res = routed.result
+  if (res.service && res.policyOutcome) {
+    recordObservation(chapter, {
+      kind: 'service-policy', name: res.service.name, namespace: res.service.namespace,
+      from: pod.namespace, outcome: res.policyOutcome,
+    })
+  }
   if (res.ok && res.targetPod && res.service) {
     lines.push(out('HTTP/1.1 200 OK'))
     lines.push(out('content-type: application/json'))
@@ -1297,14 +1343,14 @@ function kubectlVersion(): TermLine[] {
   return [out('Client Version: v1.31.2 (simulated)', 'out'), out('Server Version: v1.31.2 (simulated control plane)', 'out')]
 }
 
-function kubectlDispatch(args: string[]): TermLine[] {
+function kubectlDispatch(args: string[], chapter?: string): TermLine[] {
   const cmd = args[0] as string | undefined
   const rest = args.slice(1)
   switch (cmd) {
     case 'get':
-      return kubectlGet(rest)
+      return kubectlGet(rest, chapter)
     case 'describe':
-      return kubectlDescribe(rest)
+      return kubectlDescribe(rest, chapter)
     case 'apply':
       return kubectlApply(rest)
     case 'create':
@@ -1313,21 +1359,21 @@ function kubectlDispatch(args: string[]): TermLine[] {
         out('apply reads the YAML you already have and makes the cluster match it.', 'muted'),
       ]
     case 'delete':
-      return kubectlDelete(rest)
+      return kubectlDelete(rest, chapter)
     case 'scale':
       return kubectlScale(rest)
     case 'logs':
       return kubectlLogs(rest)
     case 'rollout':
-      return kubectlRollout(rest)
+      return kubectlRollout(rest, chapter)
     case 'simulate':
-      return kubectlSimulate(rest)
+      return kubectlSimulate(rest, chapter)
     case 'set':
       return (rest[0] as string | undefined) === 'image'
         ? kubectlSetImage(rest.slice(1))
         : [out('this lab only supports `kubectl set image`', 'warn')]
     case 'exec':
-      return kubectlExec(rest)
+      return kubectlExec(rest, chapter)
     case 'taint':
       return kubectlTaint(rest)
     case 'label':
@@ -1386,11 +1432,10 @@ const KUBECTL_VERBS = new Set([
   'help',
 ])
 
-export function exec(rawInput: string): ExecResult {
+export function exec(rawInput: string, chapter?: string): ExecResult {
   const raw = rawInput.trim()
   if (!raw) return { lines: [] }
   const argv = raw.split(/\s+/)
-  cluster.commands.push({ raw, argv, at: Date.now() })
   cluster.stats.commandsRun += 1
 
   const head = argv[0]
@@ -1401,12 +1446,12 @@ export function exec(rawInput: string): ExecResult {
   if (head === 'cat') return { lines: catFile(argv[1]) }
 
   if (head === 'kubectl' || head === 'kc') {
-    return { lines: kubectlDispatch(argv.slice(1)) }
+    return { lines: kubectlDispatch(argv.slice(1), chapter) }
   }
 
   if (KUBECTL_VERBS.has(head)) {
     return {
-      lines: [out(`note: no "kubectl" prefix — running as kubectl ${argv.join(' ')}`, 'muted'), ...kubectlDispatch(argv)],
+      lines: [out(`note: no "kubectl" prefix — running as kubectl ${argv.join(' ')}`, 'muted'), ...kubectlDispatch(argv, chapter)],
     }
   }
 

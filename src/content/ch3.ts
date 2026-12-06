@@ -1,10 +1,39 @@
-import { cluster, endpointsOf, findDeployment, findService, runningOfDeployment } from '../sim/cluster'
-import type { Chapter } from './types'
+import { applyFile, cluster, deleteService, endpointsOf, findDeployment, findService, runningOfDeployment } from '../sim/cluster'
+import type { Chapter, Experiment } from './types'
+
+function serviceObservations(name: string, namespace: string, chapter = 'service') {
+  const service = findService(name, namespace)
+  return service && cluster.serviceObservations.get(service.uid)?.[chapter]
+}
+
+export function serviceRepairSteps(chapter: string): NonNullable<Experiment['steps']> {
+  return [
+    {
+      label: { zh: '复现无可用后端的请求失败', en: 'Reproduce the failed request with no backends' },
+      check: () => serviceObservations('web-repair', 'default', chapter)?.sawNoEndpoints === true,
+    },
+    {
+      label: { zh: '恢复指向 Web 副本的后端', en: 'Restore the web replicas as backends' },
+      check: () => {
+        const service = findService('web-repair', 'default')
+        if (!service || service.port !== 80 || service.targetPort !== 80) return false
+        const endpoints = endpointsOf(service)
+        return endpoints.length > 0 && endpoints.every((pod) => pod.owner === 'web-demo')
+      },
+    },
+    {
+      label: { zh: '再次请求并收到 HTTP 200', en: 'Send another request and receive HTTP 200' },
+      check: () => serviceObservations('web-repair', 'default', chapter)?.requestOk === true,
+    },
+  ]
+}
+
+const repairSteps = serviceRepairSteps('service')
 
 export const chapterService: Chapter = {
   slug: 'service',
   index: 3,
-  minutes: 14,
+  minutes: 21,
   title: { zh: 'Service：给一群 Pod 一个固定地址', en: 'Services: one stable address for a crowd of Pods' },
   subtitle: {
     zh: '稳定 IP、负载均衡、以及「服务不通」怎么查',
@@ -40,12 +69,12 @@ export const chapterService: Chapter = {
       body: {
         zh: [
           '一个 Service 只有三件事：一个 selector（我要哪些 Pod）、一个端口（对外是多少、转发到容器多少）、一个类型（ClusterIP / NodePort / LoadBalancer）。',
-          '它不认识 Pod 名字，只认标签。selector 匹配上哪些 Running 的 Pod，哪些就是它的后端。这些后端叫 endpoints。',
+          'Service 的 selector 按标签选择同一命名空间的 Pod。真实集群用 EndpointSlice 记录后端及其就绪状态。模拟器把匹配且处于 Running 的 Pod 视为可用后端。',
           '关键点：Pod 变、endpoints 自动变，Service 的 IP 和名字不变。客户永远只知道 tenant-a-web 这个名字。',
         ],
         en: [
           'A Service is only three things: a selector (which Pods I want), a port (exposed port and container port), and a type (ClusterIP / NodePort / LoadBalancer).',
-          'It does not know Pod names — only labels. Whatever running Pods match the selector become its backends, called endpoints.',
+          'A Service selector matches Pod labels in its own namespace. Real clusters use EndpointSlices to record backends and their readiness. The simulator treats matching Running Pods as available.',
           'The key property: Pods change and endpoints change with them, while the Service keeps the same name and IP. Customers only ever know the name tenant-a-web.',
         ],
       },
@@ -78,14 +107,14 @@ spec:
       heading: { zh: 'endpoints 是实时算出来的', en: 'Endpoints are computed live' },
       body: {
         zh: [
-          '扩容到 5 个副本，10 秒后 endpoints 就是 5 个。删掉一个 Pod，控制器补一个新的，endpoints 里换了个名字但数量不变。',
-          '所以「Pod 的 IP 会变」这件事对客户完全不可见 —— 前提是客户连的是 Service，而不是 Pod IP。',
-          '运维上最有用的两条命令：kubectl get svc（看 endpoints 数量）和 kubectl describe svc（看具体是哪些 Pod）。',
+          '扩容后，等 5 个 Pod 就绪，可用后端会增加到 5 个。替换 Pod 期间，可用后端可能暂时减少。',
+          '客户端可以继续访问同一个 Service 地址。删除 Pod 仍可能中断发往该 Pod 的现有连接。',
+          '模拟器在 kubectl get svc 的输出中多显示一列 ENDPOINTS。真实集群请按 Service 名称查询 EndpointSlice。',
         ],
         en: [
-          'Scale to 5 replicas and 10 seconds later there are 5 endpoints. Delete a Pod, the controller creates another, and the endpoints list swaps a name without changing size.',
-          'So "Pod IPs change" is invisible to customers — as long as they connect to the Service and not to a Pod IP.',
-          'The two most useful commands in operations: kubectl get svc (endpoint count) and kubectl describe svc (which Pods exactly).',
+          'Scale to 5 replicas and wait for them to become ready. Replacing a Pod can briefly reduce the number of available backends.',
+          'Clients can keep using the same Service address. Existing connections to a deleted Pod may still be interrupted.',
+          'The simulator adds an ENDPOINTS column to kubectl get svc. In a real cluster, query EndpointSlices by Service name.',
         ],
       },
     },
@@ -118,23 +147,39 @@ spec:
       heading: { zh: '服务不通，先看 endpoints', en: 'When it does not work, look at the endpoints first' },
       body: {
         zh: [
-          '「域名解析到了、IP 也对，但请求全部失败」—— 90% 是 endpoints 为 0。endpoints 为 0 只有三种原因：selector 和 Pod 标签不一致、Pod 不处于 Running、Pod 不在同一个 namespace。',
-          '第二种最常见：写错一个字母，Service 看起来完全正常（IP 在、端口在），但它谁也不认识。这类 bug 不会报错，只会 502。',
-          '排查顺序：get svc 看 endpoints 数量 → describe svc 看 selector → get pods --show-labels 看实际标签 → 对上就通了。',
+          '确认 Service 名称和端口后，检查它是否有可用后端。即使 Service 已有 ClusterIP，selector 拼错也会导致它选不到 Pod。本章模拟器会显示 Connection refused。',
+          '真实集群中可用 kubectl get endpointslices -n tenant-a -l kubernetes.io/service-name=tenant-a-web 检查后端。再用 kubectl describe svc tenant-a-web -n tenant-a 查看 selector，并用 kubectl get pods -n tenant-a --show-labels 比对标签和 READY 列。',
+          '有可用后端时，继续核对 targetPort、应用是否在该端口监听，以及网络策略是否允许请求。',
         ],
         en: [
-          '"DNS resolves, the IP is right, but every request fails" — 90% of the time the endpoints are empty. That happens for three reasons: the selector does not match the Pod labels, the Pods are not Running, or the Pods live in another namespace.',
-          'The second one is the most common: one letter wrong and the Service looks perfectly healthy (IP there, port there) while matching nothing. It throws no error, only 502s.',
-          'Debug order: get svc for the endpoint count → describe svc for the selector → get pods --show-labels for the real labels → fix the mismatch.',
+          'After confirming the Service name and port, check whether it has usable backends. A typo in the selector can leave a Service with a ClusterIP and no matching Pods. This simulator reports Connection refused.',
+          'In a real cluster, run kubectl get endpointslices -n tenant-a -l kubernetes.io/service-name=tenant-a-web to inspect backends. Compare the selector from kubectl describe svc tenant-a-web -n tenant-a with the labels and READY column from kubectl get pods -n tenant-a --show-labels.',
+          'If backends are available, check targetPort, whether the app listens on that port, and whether network policy permits the request.',
         ],
       },
       tip: {
         zh: 'namespace 是隐形的一层：Service 只能选到同一个 namespace 里的 Pod。跨 namespace 的 selector 永远匹配不到。',
         en: 'Namespaces are an invisible layer: a Service can only select Pods in its own namespace. A cross-namespace selector never matches anything.',
       },
+      reference: {
+        title: { zh: 'Kubernetes 官方 Service 排障指南', en: 'Kubernetes guide to debugging Services' },
+        url: 'https://kubernetes.io/docs/tasks/debug/debug-application/debug-service/',
+      },
     },
   ],
   experiments: [
+    {
+      id: 'web-service',
+      title: { zh: '入门 · 通过 Service 访问 Web 应用', en: 'Start here · Reach the web app through a Service' },
+      goal: { zh: '从集群内部访问 web-demo，并收到 HTTP 200。', en: 'Reach web-demo from inside the cluster and get HTTP 200.' },
+      commands: [
+        'kubectl apply -f web-demo-deploy.yaml',
+        'kubectl apply -f web-demo-service.yaml',
+        'kubectl exec deploy/web-demo -- curl web-demo',
+      ],
+      hint: { zh: '等副本运行后再发请求。留意 x-served-by，看看哪个 Pod 响应了请求。', en: 'Wait for the replicas, then send a request. Check x-served-by to see which Pod answered.' },
+      check: () => serviceObservations('web-demo', 'default')?.requestOk === true,
+    },
     {
       id: 'create',
       title: { zh: '建一个 Deployment + Service', en: 'Create a Deployment plus a Service' },
@@ -165,7 +210,7 @@ spec:
         zh: '多跑几次：请求会在 3 个 Pod 之间轮流。注意画布上对应的后端会闪一下。',
         en: 'Run it a few times: requests rotate across the 3 Pods. Watch the matching backend flash in the canvas.',
       },
-      check: () => cluster.stats.serviceRequests >= 1,
+      check: () => serviceObservations('tenant-a-web', 'tenant-a')?.requestOk === true,
     },
     {
       id: 'scale-follows',
@@ -196,7 +241,7 @@ spec:
         zh: '注意 Endpoints 一行里的 IP:端口，和下面 Backing pods 里的名字是一一对应的。',
         en: 'The IP:port list on the Endpoints line maps one-to-one to the names under Backing pods.',
       },
-      check: () => cluster.commands.some((c) => /describe\s+svc/.test(c.raw)),
+      check: () => serviceObservations('tenant-a-web', 'tenant-a')?.described === true,
     },
     {
       id: 'typo',
@@ -210,12 +255,44 @@ spec:
         'kubectl exec deploy/tenant-a-web -n tenant-a -- curl tenant-a-web',
       ],
       hint: {
-        zh: 'first apply 改坏了 selector；然后跑一次 curl，你会看到 Connection refused —— 完全没有报错，只是连不上。',
-        en: 'The first apply breaks the selector; then run curl and you get Connection refused — no error anywhere, just nothing listening.',
+        zh: '应用清单后再发请求。模拟器会显示 Connection refused，并指出 Service 没有可用后端。',
+        en: 'Send a request after applying the manifest. The simulator reports Connection refused and identifies the missing backends.',
       },
       check: () => {
         const svc = findService('tenant-a-web', 'tenant-a')
-        return !!svc && svc.selector.app === 'tenant-a-webb' && endpointsOf(svc).length === 0
+        return !!svc && svc.selector.app === 'tenant-a-webb' && endpointsOf(svc).length === 0 &&
+          serviceObservations('tenant-a-web', 'tenant-a')?.requestOk === false
+      },
+    },
+    {
+      id: 'repair-service',
+      title: { zh: '独立挑战 · 恢复 Web 服务', en: 'Challenge · Restore the web service' },
+      goal: {
+        zh: '运行下方两条命令布置场景。等 web-demo 副本就绪后，验证 web-repair 无法访问。找到原因，用 YAML 编辑器修复 Service，再请求一次确认返回 HTTP 200。',
+        en: 'Run the two setup commands below. Once the web-demo replicas are ready, reproduce the failure on web-repair. Diagnose the cause, fix the Service in the YAML editor, and verify HTTP 200.',
+      },
+      commands: ['kubectl apply -f web-demo-deploy.yaml', 'kubectl apply -f web-repair.yaml'],
+      hint: {
+        zh: '用 kubectl exec deploy/web-demo -- curl web-repair 复现故障。再检查 web-repair 的 selector 和实际 Pod 标签。',
+        en: 'Reproduce the failure with kubectl exec deploy/web-demo -- curl web-repair. Then compare the Service selector with the actual Pod labels.',
+      },
+      moreHints: [
+        {
+          zh: '用 kubectl describe service web-repair 和 kubectl get pods --show-labels 找出差异。留意由 web-demo Deployment 创建的副本。',
+          en: 'Use kubectl describe service web-repair and kubectl get pods --show-labels to find the mismatch. Look for the replicas managed by web-demo.',
+        },
+        {
+          zh: '在 YAML 编辑器的“载入”菜单中打开 web-repair.yaml，调整 spec.selector 后应用，再重复第一次请求。',
+          en: 'Load web-repair.yaml from the YAML editor menu. Adjust spec.selector, apply the manifest, and repeat your first request.',
+        },
+      ],
+      steps: repairSteps,
+      sandboxLab: 'sandbox-service-lab',
+      check: () => repairSteps.every((step) => step.check()),
+      restart: () => {
+        if (!findDeployment('web-demo', 'default')) applyFile('web-demo-deploy.yaml')
+        deleteService('web-repair', 'default')
+        applyFile('web-repair.yaml')
       },
     },
     {
@@ -238,6 +315,8 @@ spec:
   ],
   quiz: [
     {
+      id: 'selector-mismatch',
+      experimentId: 'repair-service',
       type: 'choice',
       q: {
         zh: '一个 Service 的 endpoints 突然变成 0，Pod 却都是 Running。最可能的原因是什么？',
@@ -250,11 +329,13 @@ spec:
       ],
       answer: 0,
       explain: {
-        zh: 'Service 只通过 label 找后端。标签或 selector 变了，endpoints 立刻清零，而 Service 本身看起来一切正常 —— 所以它不报错，只给你 502。',
-        en: 'A Service finds backends purely through labels. Change a label or the selector and the endpoints empty out instantly while the Service still looks healthy — which is why it yields 502s instead of errors.',
+        zh: '如果 selector 和所有 Pod 的标签都对不上，Service 仍可保有 ClusterIP，但没有可用后端。',
+        en: 'If the selector matches none of the Pod labels, the Service keeps its ClusterIP and has no usable backends.',
       },
     },
     {
+      id: 'endpoint-membership',
+      experimentId: 'scale-follows',
       type: 'multi',
       q: {
         zh: '下面哪些情况会让一个新 Pod 自动出现在 endpoints 里？',
@@ -268,11 +349,13 @@ spec:
       ],
       answers: [0, 1, 3],
       explain: {
-        zh: 'endpoints = 「同 namespace + Running + 标签匹配」。满足这三条就自动加入。targetPort 改的是转发到容器哪个端口，不影响成员资格。',
-        en: 'Endpoints = "same namespace + Running + labels match". Meet those three and you are in. targetPort only changes which container port traffic is sent to, not membership.',
+        zh: '同一命名空间中，标签匹配的新 Pod 就绪后可接收流量。此处数字类型的 targetPort 指定后端端口。',
+        en: 'A new Pod with matching labels in the same namespace can serve traffic once ready. This example uses a numeric targetPort to specify the backend port.',
       },
     },
     {
+      id: 'request-path',
+      experimentId: 'first-request',
       type: 'order',
       q: {
         zh: '把一次「客户请求打到 Pod」的过程按顺序排好。',
@@ -285,8 +368,8 @@ spec:
         { zh: '目标 Pod 的容器（targetPort）处理请求', en: 'The target Pod\'s container handles it on targetPort' },
       ],
       explain: {
-        zh: '域名 → ClusterIP → kube-proxy 转发 → 容器端口。中间任何一环坏掉都表现为「连不上」，但排查入口永远是从 get endpoints 开始。',
-        en: 'Domain → ClusterIP → kube-proxy → container port. Breaking any link looks like "cannot connect", but the debugging entry point is always get endpoints.',
+        zh: '客户端先解析域名，再访问 ClusterIP。集群数据平面将流量转发到后端 Pod 的端口。',
+        en: 'The client resolves the DNS name and connects to the ClusterIP. The cluster data plane forwards traffic to the backend Pod port.',
       },
     },
   ],

@@ -8,12 +8,18 @@ import { cluster, pendingPods, resetCluster, togglePause, totalGpu, totalGpuUsed
 import { labTab } from '../sim/bus'
 import { t } from '../i18n'
 
+const props = defineProps<{ chapterSlug: string; resetChallenge?: () => void }>()
+
 const usedGpu = computed(() => totalGpuUsed())
 const total = computed(() => totalGpu())
 const podCount = computed(() => cluster.pods.length)
 const pendingCount = computed(() => pendingPods().length)
 
 function onReset() {
+  if (props.resetChallenge) {
+    props.resetChallenge()
+    return
+  }
   if (window.confirm(t('lab.resetConfirm'))) {
     resetCluster()
     labTab.value = 'terminal'
@@ -55,7 +61,7 @@ function onReset() {
     </div>
 
     <div class="lab-pane">
-      <TerminalPane v-show="labTab === 'terminal'" />
+      <TerminalPane v-show="labTab === 'terminal'" :chapter-slug="chapterSlug" />
       <YamlPane v-show="labTab === 'yaml'" />
       <EditorPane v-show="labTab === 'editor'" />
     </div>

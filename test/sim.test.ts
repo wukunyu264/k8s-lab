@@ -17,9 +17,11 @@ import {
   podsOfDeployment,
   quotaUsage,
   resetCluster,
+  restoreCluster,
   rolloutState,
   rolloutUndo,
   setDeploymentImage,
+  snapshotCluster,
   runningOfDeployment,
   scaleDeployment,
   taintNode,
@@ -43,9 +45,13 @@ import { parseYaml, parseYamlDocs, YamlParseError, validateDocs } from '../src/s
 import { MANIFESTS, manifestYaml } from '../src/sim/manifests'
 import { applyEditorYaml, editorError, setEditorYaml } from '../src/sim/editorStore'
 import { chapters } from '../src/content'
+import {
+  chapterLocation, learningTarget, markExperiment, markExperimentVisited, markQuizAnswer, markQuizDone,
+  markVisited, missedQuestions, progress, quizResult, resetProgress,
+} from '../src/composables/useProgress'
 
-function run(cmd: string) {
-  return exec(cmd).lines.map((l) => l.text)
+function run(cmd: string, chapter?: string) {
+  return exec(cmd, chapter).lines.map((l) => l.text)
 }
 
 function advance(n = 6) {
@@ -146,6 +152,116 @@ check('rejects a document with no kind', () => {
 
 /* -------------------------------------------------------------------------- */
 console.log('\n[2] services and endpoints')
+
+const serviceChapter = chapters.find((chapter) => chapter.slug === 'service')!
+
+check('resume prefers the latest unfinished chapter and its last active experiment', () => {
+  resetProgress()
+  const podChapter = chapters[0]
+  markVisited(podChapter.slug)
+  markExperiment(podChapter.slug, podChapter.experiments[0].id)
+  progress.chapters[podChapter.slug].lastVisited = 1
+  markVisited(serviceChapter.slug)
+  markExperimentVisited(serviceChapter.slug, 'repair-service')
+  assert.equal(learningTarget(chapters), serviceChapter)
+  assert.equal(chapterLocation(serviceChapter).hash, '#experiment-repair-service')
+  for (const experiment of serviceChapter.experiments) markExperiment(serviceChapter.slug, experiment.id)
+  assert.equal(chapterLocation(serviceChapter).hash, '#quiz')
+  markQuizDone(serviceChapter.slug, 1, serviceChapter.quiz.length)
+  assert.equal(learningTarget(chapters), podChapter)
+  resetProgress()
+})
+
+check('a Service inspection only counts when it succeeds for the exercise target', () => {
+  resetCluster()
+  const experiment = serviceChapter.experiments.find((item) => item.id === 'describe')!
+  applyFile('tenant-a-app.yaml')
+  applyFile('tenant-a-service-lb.yaml')
+  run('kubectl describe svc missing -n tenant-a', 'service')
+  run('kubectl describe svc tenant-a-web -n default', 'service')
+  run('kubectl describe svc tenant-a-public -n tenant-a', 'service')
+  run('kubectl describe svc tenant-a-web -n tenant-a', 'tenancy')
+  assert.equal(experiment.check(), false)
+  run('kubectl describe service/tenant-a-web --namespace=tenant-a', 'service')
+  assert.equal(experiment.check(), true)
+  resetCluster()
+  applyFile('tenant-a-app.yaml')
+  assert.equal(experiment.check(), false)
+})
+
+check('node labels and tenant policy listings require matching results in their own chapter', () => {
+  resetCluster()
+  const nodeLabels = chapters.find((chapter) => chapter.slug === 'scheduler')!.experiments.find((exp) => exp.id === 'labels')!
+  const policies = chapters.find((chapter) => chapter.slug === 'tenancy')!.experiments.find((exp) => exp.id === 'inspect')!
+  run('kubectl get nodes --show-labels', 'service')
+  run('kubectl get pods --show-labels', 'scheduler')
+  run('kubectl get nodes nonexistent --show-labels', 'scheduler')
+  run('kubectl get nodes --show-labels=false', 'scheduler')
+  assert.equal(nodeLabels.check(), false)
+  run('kc get no --show-labels=true', 'scheduler')
+  assert.equal(nodeLabels.check(), true)
+
+  run('get resourcequota --all-namespaces', 'tenancy')
+  run('get networkpolicies -A', 'service')
+  run('get networkpolicy -n tenant-a', 'tenancy')
+  assert.equal(policies.check(), false)
+  run('get networkpolicies -A', 'tenancy')
+  assert.equal(policies.check(), true)
+})
+
+check('a Service request in another chapter cannot complete the tenancy baseline', () => {
+  resetCluster()
+  const baseline = chapters.find((chapter) => chapter.slug === 'tenancy')!.experiments.find((exp) => exp.id === 'default-open')!
+  applyFile('tenant-a-app.yaml')
+  applyFile('tenant-b-app.yaml')
+  advance(20)
+  const command = 'kubectl exec deploy/tenant-b-worker -n tenant-b -- curl tenant-a-web.tenant-a'
+  assert.match(run(command, 'service').join('\n'), /200 OK/)
+  run('kubectl exec deploy/tenant-a-web -n tenant-a -- curl tenant-a-web', 'tenancy')
+  assert.equal(baseline.check(), false)
+  run(command, 'tenancy')
+  assert.equal(baseline.check(), true)
+})
+
+check('Service repair requires reproducing the failure and requesting the repaired backend', () => {
+  resetCluster()
+  const challenge = serviceChapter.experiments.find((item) => item.id === 'repair-service')!
+  applyFile('web-demo-pod.yaml')
+  applyFile('web-demo-deploy.yaml')
+  applyFile('web-demo-service.yaml')
+  applyFile('web-repair.yaml')
+  advance(20)
+  assert.match(run('kubectl get pods --show-labels').join('\n'), /app=web-demo\b/)
+  assert.match(run('kubectl exec deploy/web-demo -- curl web-demo').join('\n'), /200 OK/)
+  assert.equal(challenge.check(), false)
+  const repairFile = MANIFESTS.find((item) => item.path === 'web-repair.yaml')!
+  const fixedYaml = manifestYaml(repairFile).replace('web-demo-v2', 'web-demo')
+  setEditorYaml(fixedYaml)
+  assert.equal(applyEditorYaml().ok, true)
+  run('kubectl exec deploy/web-demo -- curl web-repair', 'service')
+  assert.equal(challenge.check(), false)
+  applyFile('web-repair.yaml')
+  assert.match(run('kubectl exec deploy/web-demo -- curl web-repair', 'service').join('\n'), /Connection refused/)
+  assert.equal(applyEditorYaml().ok, true)
+  assert.equal(challenge.check(), false)
+  run('kubectl exec deploy/web-demo -- curl web-repair', 'scheduler')
+  assert.equal(challenge.check(), false)
+
+  const saved = JSON.parse(JSON.stringify(snapshotCluster()))
+  const endpointIds = endpointsOf(findService('web-repair', 'default')!).map((pod) => pod.uid)
+  resetCluster()
+  assert.equal(restoreCluster({ ...saved, sequences: {} }), false)
+  assert.equal(cluster.pods.length, 0)
+  assert.equal(restoreCluster(saved), true)
+  assert.deepEqual(endpointsOf(findService('web-repair', 'default')!).map((pod) => pod.uid), endpointIds)
+  assert.deepEqual(challenge.steps?.map((step) => step.check()), [true, true, false])
+  assert.match(run('kubectl exec deploy/web-demo -- curl web-repair', 'service').join('\n'), /200 OK/)
+  assert.equal(challenge.check(), true)
+  challenge.restart?.()
+  assert.equal(challenge.check(), false)
+  assert.equal(endpointsOf(findService('web-repair', 'default')!).length, 0)
+  assert.ok(findService('web-demo', 'default'))
+})
 
 check('applying one file creates the deployment and the service', () => {
   resetCluster()
@@ -767,6 +883,13 @@ check('every chapter experiment exposes commands and a boolean check', () => {
 
 check('quiz answers are well formed for all three question types', () => {
   for (const chapter of chapters) {
+    assert.equal(new Set(chapter.quiz.map((question) => question.id)).size, chapter.quiz.length, chapter.slug)
+    for (const question of chapter.quiz) {
+      assert.ok(question.id, chapter.slug)
+      assert.ok(chapter.experiments.some((experiment) => experiment.id === question.experimentId), question.id)
+    }
+  }
+  for (const chapter of chapters) {
     for (const q of chapter.quiz) {
       if (q.type === 'choice') assert.ok(q.answer >= 0 && q.answer < q.options.length, chapter.slug)
       else if (q.type === 'multi') {
@@ -777,6 +900,20 @@ check('quiz answers are well formed for all three question types', () => {
       }
     }
   }
+})
+
+check('missed questions are resolved independently of chapter quiz scores', () => {
+  resetProgress()
+  markQuizDone('service', 2, 3)
+  markQuizAnswer('service', 'selector-mismatch', false)
+  markQuizAnswer('service', 'request-path', false)
+  assert.deepEqual(missedQuestions(serviceChapter).map((question) => question.id), ['selector-mismatch', 'request-path'])
+  markQuizAnswer('service', 'selector-mismatch', true)
+  assert.deepEqual(missedQuestions(serviceChapter).map((question) => question.id), ['request-path'])
+  assert.equal(progress.chapters.service.answers?.['selector-mismatch'].attempts, 2)
+  assert.equal(quizResult('service')?.score, 2)
+  resetProgress()
+  assert.equal(missedQuestions(serviceChapter).length, 0)
 })
 
 check('every experiment command runs without throwing', () => {

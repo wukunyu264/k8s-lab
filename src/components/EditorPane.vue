@@ -61,12 +61,12 @@ function loadManifest(path: string) {
   if (!file) return
   setEditorYaml(manifestYaml(file))
   result.value = null
-  loadPick.value = ''
 }
 
 function onLoadPick() {
   if (loadPick.value === '__selection__') loadSelection()
   else if (loadPick.value) loadManifest(loadPick.value)
+  loadPick.value = ''
 }
 
 const hasSelection = computed(() => !!selectionDoc(cluster.selection))
@@ -80,7 +80,7 @@ onMounted(() => {
   <div class="editor-pane">
     <div class="editor-toolbar">
       <span class="editor-file">editor.yaml</span>
-      <select class="editor-select" :value="loadPick" @change="onLoadPick">
+      <select v-model="loadPick" class="editor-select" @change="onLoadPick">
         <option value="">{{ l({ zh: '载入…', en: 'Load…' }) }}</option>
         <option value="__selection__" :disabled="!hasSelection">
           {{ l({ zh: '选中的对象', en: 'selected object' }) }}

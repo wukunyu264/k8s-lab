@@ -1,4 +1,4 @@
-import { cluster, findDeployment, findPod, podsOfDeployment, runningOfDeployment } from '../sim/cluster'
+import { cluster, findDeployment, findPod, observed, podsOfDeployment, runningOfDeployment } from '../sim/cluster'
 import type { Chapter } from './types'
 
 export const chapterScheduler: Chapter = {
@@ -137,7 +137,7 @@ spec:
         zh: '注意 topology.kubernetes.io/zone 和 nvidia.com/gpu.product 这两个标签，下一题要用。',
         en: 'Pay attention to topology.kubernetes.io/zone and nvidia.com/gpu.product; the next exercises use them.',
       },
-      check: () => cluster.commands.some((c) => /show-labels/.test(c.raw)),
+      check: () => observed('scheduler', (entry) => entry.kind === 'node-list' && entry.labels),
     },
     {
       id: 'pin',
@@ -234,6 +234,8 @@ spec:
   ],
   quiz: [
     {
+      id: 'cpu-requests',
+      experimentId: 'requests',
       type: 'choice',
       q: {
         zh: '一个 Pod 的 requests.cpu 是 24，而某台 32 核机器已经用掉 12 核。调度器会怎么判断？',
@@ -251,6 +253,8 @@ spec:
       },
     },
     {
+      id: 'pending-reasons',
+      experimentId: 'unsatisfiable',
       type: 'multi',
       q: {
         zh: '下面哪些情况会让 Pod 停留在 Pending？',
@@ -269,6 +273,8 @@ spec:
       },
     },
     {
+      id: 'scheduling-order',
+      experimentId: 'pin',
       type: 'order',
       q: {
         zh: '把调度器处理一个新 Pod 的过程排序。',

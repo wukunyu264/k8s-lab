@@ -2,7 +2,7 @@ import { reactive } from 'vue'
 import type {
   ApiTaint,
   ApiToleration,
-  CommandLog,
+  ExperimentObservation,
   GpuMode,
   KDeployment,
   KEvent,
@@ -124,6 +124,12 @@ export interface TrafficBurst {
   note: string
 }
 
+interface ServiceObservations {
+  described: boolean
+  sawNoEndpoints?: boolean
+  requestOk?: boolean
+}
+
 export const cluster = reactive({
   nodes: freshNodes(),
   pods: [] as KPod[],
@@ -145,9 +151,32 @@ export const cluster = reactive({
   tick: 0,
   startedAt: Date.now(),
   stats: freshStats(),
-  commands: [] as CommandLog[],
+  observations: {} as Record<string, ExperimentObservation[]>,
+  serviceObservations: new Map<string, Record<string, ServiceObservations>>(),
   traffic: null as TrafficBurst | null,
 })
+
+export function recordObservation(chapter: string | undefined, observation: ExperimentObservation) {
+  if (!chapter) return
+  cluster.observations[chapter] ??= []
+  const entries = cluster.observations[chapter]
+  const key = JSON.stringify(observation)
+  if (entries.some((entry) => JSON.stringify(entry) === key)) return
+  entries.push(observation)
+  if (entries.length > 256) entries.shift()
+}
+
+export function observed(chapter: string, matches: (observation: ExperimentObservation) => boolean): boolean {
+  return cluster.observations[chapter]?.some(matches) ?? false
+}
+
+export function observeService(service: KService, chapter: string | undefined, observation: Partial<ServiceObservations>) {
+  if (!chapter) return
+  if (!cluster.serviceObservations.has(service.uid)) cluster.serviceObservations.set(service.uid, {})
+  const entries = cluster.serviceObservations.get(service.uid)!
+  const previous = entries[chapter] ?? { described: false }
+  entries[chapter] = { ...previous, ...observation }
+}
 
 /* -------------------------------------------------------------------------- */
 /* GPU helpers                                                                 */
@@ -633,6 +662,9 @@ export function deleteService(name: string, namespace?: string): { ok: boolean; 
   if (idx < 0) return { ok: false, error: `services "${name}" not found` }
   const svc = cluster.services[idx]
   cluster.services.splice(idx, 1)
+  cluster.serviceObservations.delete(svc.uid)
+  rrCursor.delete(svc.uid)
+  if (cluster.traffic?.serviceName === name && cluster.traffic.namespace === svc.namespace) cluster.traffic = null
   pushEvent('Normal', 'Killing', `service/${svc.name}`, `Service ${svc.name} deleted`)
   if (cluster.selection?.kind === 'service' && cluster.selection.name === name) cluster.selection = null
   return { ok: true }
@@ -821,12 +853,81 @@ export function canReach(from: KPod, to: KPod): ReachResult {
 
 const rrCursor = new Map<string, number>()
 
+const clusterSnapshotKeys = (Object.keys(cluster) as (keyof typeof cluster)[])
+  .filter((key) => key !== 'traffic' && key !== 'serviceObservations')
+const clusterChangeKeys = clusterSnapshotKeys.filter((key) => key !== 'tick')
+
+export function clusterChanges() {
+  return [
+    ...clusterChangeKeys.map((key) => cluster[key]),
+    cluster.serviceObservations,
+  ]
+}
+
+export function snapshotCluster() {
+  const state = Object.fromEntries(clusterSnapshotKeys.map((key) => [key, cluster[key]]))
+  return {
+    state,
+    sequences: { uidSeq, eventSeq, suffixSeq, ipSeq },
+    serviceObservations: [...cluster.serviceObservations],
+    roundRobin: [...rrCursor],
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isCounter(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isEntryList(values: unknown, validValue: (value: unknown) => boolean): values is [string, unknown][] {
+  return Array.isArray(values) && values.every((entry) =>
+    Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && validValue(entry[1]))
+}
+
+export function restoreCluster(snapshot: unknown): boolean {
+  if (!isRecord(snapshot) || !isRecord(snapshot.state) || !isRecord(snapshot.sequences)) return false
+  const { state, sequences, serviceObservations, roundRobin } = snapshot
+  if (!clusterSnapshotKeys.every((key) => {
+    const current = cluster[key]
+    const value = state[key]
+    if (Array.isArray(current)) {
+      return Array.isArray(value) && value.every(key === 'namespaces' ? (entry) => typeof entry === 'string' : isRecord)
+    }
+    if (key === 'ingressAddress') return value === null || typeof value === 'string'
+    if (key === 'selection') return value === null || isRecord(value)
+    if (typeof current === 'number') return isCounter(value)
+    if (typeof current === 'boolean') return typeof value === 'boolean'
+    return isRecord(value)
+  })) return false
+  if (!isRecord(state.observations) || !Object.values(state.observations).every((entries) =>
+    Array.isArray(entries) && entries.every(isRecord))) return false
+  const { uidSeq: uid, eventSeq: event, suffixSeq: suffix, ipSeq: ip } = sequences
+  if (!isCounter(uid) || !isCounter(event) || !isCounter(suffix) || !isCounter(ip)) return false
+  if (!isEntryList(serviceObservations, (entries) => isRecord(entries) && Object.values(entries).every(isRecord)) ||
+      !isEntryList(roundRobin, isCounter)) return false
+
+  Object.assign(cluster, Object.fromEntries(clusterSnapshotKeys.map((key) => [key, state[key]])))
+  cluster.traffic = null
+  cluster.serviceObservations = new Map(serviceObservations as [string, Record<string, ServiceObservations>][])
+  rrCursor.clear()
+  for (const [key, cursor] of roundRobin as [string, number][]) rrCursor.set(key, cursor)
+  uidSeq = uid
+  eventSeq = event
+  suffixSeq = suffix
+  ipSeq = ip
+  return true
+}
+
 export interface CurlResult {
   ok: boolean
   service?: KService
   targetPod?: KPod
   endpoints: number
   reason: string
+  policyOutcome?: 'open' | 'denied' | 'allowed'
   errorLine?: string
 }
 
@@ -840,7 +941,7 @@ export function resolveServiceTarget(raw: string, fromNamespace: string): { svc?
   return { svc: findService(name, ns), label }
 }
 
-export function curlService(from: KPod, target: string): CurlResult {
+export function curlService(from: KPod, target: string, chapter?: string): CurlResult {
   cluster.stats.execCount += 1
   const { svc, label } = resolveServiceTarget(target, from.namespace)
   if (!svc) {
@@ -848,6 +949,7 @@ export function curlService(from: KPod, target: string): CurlResult {
   }
   const endpoints = endpointsOf(svc)
   if (!endpoints.length) {
+    observeService(svc, chapter, { sawNoEndpoints: true, requestOk: false })
     cluster.stats.serviceRequests += 1
     cluster.traffic = {
       id: eventSeq++,
@@ -871,6 +973,7 @@ export function curlService(from: KPod, target: string): CurlResult {
   rrCursor.set(svc.uid, cursor + 1)
 
   const reach = canReach(from, targetPod)
+  observeService(svc, chapter, { requestOk: reach.allowed })
   cluster.stats.serviceRequests += 1
   cluster.traffic = {
     id: eventSeq++,
@@ -889,6 +992,7 @@ export function curlService(from: KPod, target: string): CurlResult {
       service: svc,
       targetPod,
       endpoints: endpoints.length,
+      policyOutcome: 'denied',
       reason: reach.reason,
       errorLine: `curl: (7) Failed to connect to ${label} port ${svc.port} after 5001 ms: Couldn't connect to server`,
     }
@@ -900,6 +1004,7 @@ export function curlService(from: KPod, target: string): CurlResult {
     service: svc,
     targetPod,
     endpoints: endpoints.length,
+    policyOutcome: reach.policies.length ? 'allowed' : 'open',
     reason: reach.reason,
   }
 }
@@ -1112,6 +1217,7 @@ export function reconcileCertificates() {
 
 export interface TlsCheck {
   ok: boolean
+  hostMismatch?: boolean
   reason: string
   errorLine?: string
   secret?: KTlsSecret
@@ -1144,6 +1250,7 @@ export function checkTls(ingress: KIngress, host: string): TlsCheck {
   if (!secret.hosts.some((pattern) => hostMatches(pattern, host))) {
     return {
       ok: false,
+      hostMismatch: true,
       secret,
       reason: `the certificate covers ${secret.hosts.join(', ')} but not ${host}`,
       errorLine: `curl: (60) SSL: no alternative certificate subject name matches target host name '${host}'`,
@@ -1159,6 +1266,7 @@ export function checkTls(ingress: KIngress, host: string): TlsCheck {
 export interface IngressCurlResult {
   ok: boolean
   status: number
+  hostMismatch?: boolean
   lines: string[]
   ingress?: KIngress
   service?: KService
@@ -1210,7 +1318,8 @@ export function curlViaIngress(from: KPod, raw: string): IngressCurlResult {
     if (!tls.ok) {
       cluster.stats.ingressHttpsRequests += 1
       cluster.stats.sawTlsHandshakeError = true
-      if (tls.reason.includes('but not')) cluster.stats.sawCertHostMismatch = true
+      const hostMismatch = tls.hostMismatch === true
+      if (hostMismatch) cluster.stats.sawCertHostMismatch = true
       cluster.traffic = {
         id: eventSeq++,
         serviceName: ingress.name,
@@ -1223,6 +1332,7 @@ export function curlViaIngress(from: KPod, raw: string): IngressCurlResult {
       return {
         ok: false,
         status: 0,
+        hostMismatch,
         endpoints: 0,
         reason: tls.reason,
         ingress,
@@ -1368,9 +1478,10 @@ export function curlViaIngress(from: KPod, raw: string): IngressCurlResult {
 export function curlTarget(
   from: KPod,
   raw: string,
+  chapter?: string,
 ): { kind: 'service'; result: CurlResult } | { kind: 'ingress'; result: IngressCurlResult } {
   if (looksLikeUrl(raw)) return { kind: 'ingress', result: curlViaIngress(from, raw) }
-  return { kind: 'service', result: curlService(from, raw) }
+  return { kind: 'service', result: curlService(from, raw, chapter) }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1720,6 +1831,9 @@ function applyServiceDoc(doc: Record<string, any>): ApplyResult {
     existing.port = Number(ports.port ?? existing.port)
     existing.targetPort = Number(ports.targetPort ?? existing.targetPort)
     existing.type = type
+    for (const entry of Object.values(cluster.serviceObservations.get(existing.uid) ?? {})) {
+      entry.requestOk = undefined
+    }
     return { ok: true, lines: [{ text: `service/${name} configured`, kind: 'ok' }] }
   }
   const res = createService({
@@ -2183,7 +2297,8 @@ export function resetCluster() {
   cluster.certificates.splice(0)
   cluster.tlsSecrets.splice(0)
   cluster.events.splice(0)
-  cluster.commands.splice(0)
+  cluster.observations = {}
+  cluster.serviceObservations.clear()
   cluster.namespaces = ['default', 'tenant-a', 'tenant-b']
   cluster.selection = null
   cluster.traffic = null

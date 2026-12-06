@@ -228,11 +228,17 @@ export interface KEvent {
   message: string
 }
 
-export interface CommandLog {
-  raw: string
-  argv: string[]
-  at: number
-}
+export type ExperimentObservation =
+  | { kind: 'node-list'; labels: boolean }
+  | { kind: 'node-description'; gpuPodUids: string[]; name?: string; gpuResource?: string }
+  | { kind: 'pod-description'; name: string; namespace: string; phase: PodPhase; message?: string }
+  | { kind: 'pod-deletion'; name: string; namespace: string; owner: string | null; phase: PodPhase }
+  | { kind: 'deployment-deletion'; name: string; namespace: string }
+  | { kind: 'rollout-undo'; name: string; namespace: string; createdAt: number; revision: number }
+  | { kind: 'certificate-expiry'; uid: string; renewals: number }
+  | { kind: 'policy-list'; resource: 'quota' | 'netpol' }
+  | { kind: 'service-policy'; name: string; namespace: string; from: string; outcome: 'open' | 'denied' | 'allowed' }
+  | { kind: 'ingress-request'; scheme: 'http' | 'https'; host: string; path: string; status: number; hostMismatch: boolean }
 
 export interface KStats {
   commandsRun: number

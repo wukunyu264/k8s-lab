@@ -8,6 +8,7 @@ export interface Section {
   code?: { title: Loc; yaml: string; caption?: Loc }
   anim?: 'lifecycle' | 'scheduler' | 'controlloop' | 'ingress' | 'tls'
   tip?: Loc
+  reference?: { title: Loc; url: string }
   /** optional table rendered inside the section */
   table?: { headers: LocList; rows: LocList[] }
 }
@@ -19,32 +20,36 @@ export interface Experiment {
   /** one or more commands the learner can run with one click */
   commands: string[]
   hint: Loc
+  moreHints?: Loc[]
+  steps?: { label: Loc; check: () => boolean }[]
+  restart?: () => void
+  sandboxLab?: string
   /** pure predicate over simulator state */
   check: () => boolean
 }
 
-export type QuizQuestion =
+export type QuizQuestion = {
+  id: string
+  experimentId: string
+  q: Loc
+  explain: Loc
+} & (
   | {
       type: 'choice'
-      q: Loc
       options: Loc[]
       answer: number
-      explain: Loc
     }
   | {
       type: 'multi'
-      q: Loc
       options: Loc[]
       answers: number[]
-      explain: Loc
     }
   | {
       type: 'order'
-      q: Loc
       /** items listed in the correct order; the UI shuffles them for display */
       items: Loc[]
-      explain: Loc
     }
+)
 
 export interface Chapter {
   slug: string

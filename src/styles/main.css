@@ -758,6 +758,100 @@ code {
   margin-bottom: 28px;
 }
 
+.home-challenges {
+  margin: 36px 0 48px;
+}
+
+.challenge-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 14px;
+}
+
+.challenge-grid .map-card {
+  min-height: 0;
+}
+
+.challenge-brief {
+  padding-bottom: 48px;
+}
+
+.challenge-brief h1 {
+  margin-top: 14px;
+}
+
+.challenge-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.challenge-share {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.challenge-url {
+  width: 100%;
+  padding: 6px 8px;
+  background: var(--panel);
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  color: inherit;
+}
+
+.challenge-command + .challenge-command {
+  margin-top: 8px;
+}
+
+.challenge-hints {
+  margin: 12px 0 18px;
+}
+
+.challenge-hint-list {
+  padding-inline-start: 24px;
+  color: var(--muted);
+}
+
+.challenge-hint-list li + li {
+  margin-top: 6px;
+}
+
+.challenge-debrief {
+  margin: 0 0 18px;
+  padding: 14px 16px;
+  background: var(--panel);
+  border: 1px solid var(--border-soft);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 8px;
+}
+
+.challenge-debrief h2 {
+  font-size: 16px;
+}
+
+.challenge-debrief dl {
+  margin: 8px 0 0;
+}
+
+.challenge-debrief dt {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.challenge-debrief dd {
+  margin: 2px 0 8px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.challenge-debrief dd:last-child {
+  margin-bottom: 0;
+}
+
 .back-link {
   font-size: 12.5px;
   color: var(--dim);
@@ -806,6 +900,10 @@ code {
   gap: 12px;
   margin-top: 18px;
   max-width: 340px;
+}
+
+.chapter-hero .ghost-btn {
+  margin-top: 12px;
 }
 
 /* ---------- prose ---------- */
@@ -2424,6 +2522,123 @@ code {
   padding: 0 5px;
   margin-right: 7px;
   letter-spacing: 0.04em;
+}
+
+.exp-steps {
+  display: grid;
+  gap: 6px;
+  list-style: none;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.exp-steps li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.exp-steps strong {
+  font-weight: 500;
+}
+
+.exp-steps .checked > span {
+  color: var(--ok);
+}
+
+.review-section {
+  display: grid;
+  gap: 12px;
+  margin-block: 32px;
+}
+
+.review-section > p {
+  color: var(--muted);
+}
+
+.review-group {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.review-group header,
+.review-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.review-group header {
+  justify-content: space-between;
+}
+
+.review-group ul {
+  list-style: none;
+}
+
+.review-question {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  margin-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 14px;
+}
+
+.kind-service-lab {
+  display: grid;
+  gap: 12px;
+  margin-block: 20px;
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.kind-service-lab header p {
+  margin-top: 6px;
+}
+
+.kind-service-lab p,
+.kind-service-state dt {
+  color: var(--muted);
+}
+
+.kind-service-lab .kind-probe-success {
+  color: var(--ok);
+}
+
+.kind-service-actions,
+.kind-service-state {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+
+.kind-service-state {
+  gap: 10px 24px;
+}
+
+.kind-service-state dd,
+.kind-service-actions input {
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.kind-service-actions input {
+  max-width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #0a111d;
+  color: var(--text);
 }
 
 .exp-cmd {

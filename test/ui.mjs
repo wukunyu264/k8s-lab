@@ -5,16 +5,15 @@
  *
  * It types real commands into the lab terminal, waits for the experiment
  * checkmarks to flip, exercises the YAML editor, all three quiz types and the
- * progress page, then writes screenshots to /tmp/k8slab-*.png.
+ * progress page, then writes screenshots to a temporary directory.
  */
 import { spawn } from 'node:child_process'
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { findChromium, tempDirectory } from './chromium.mjs'
 
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+const screenshots = tempDirectory('k8slab-ui-')
 const PORT = 9300 + (process.pid % 400)
 const BASE = process.env.LAB_URL ?? 'http://127.0.0.1:5173/'
 
@@ -121,7 +120,8 @@ async function waitFor(expression, timeout = 9000) {
   return false
 }
 
-async function screenshot(path) {
+async function screenshot(name) {
+  const path = join(screenshots, name)
   const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' })
   await writeFile(path, Buffer.from(data, 'base64'))
 }
@@ -160,13 +160,21 @@ async function gotoChapter(slug) {
   await resetCluster()
 }
 
+async function reloadChapter() {
+  const previousPage = await evaluate('performance.timeOrigin')
+  await cdp.send('Page.reload')
+  if (!await waitFor(`performance.timeOrigin !== ${previousPage} && !!document.querySelector('.term-input')`)) {
+    throw new Error('the chapter did not reload')
+  }
+}
+
 /* -------------------------------------------------------------------------- */
 /* main                                                                       */
 /* -------------------------------------------------------------------------- */
 
-const profile = `/tmp/k8slab-chrome-${Date.now()}`
+const profile = tempDirectory('k8slab-chrome-')
 const chrome = spawn(
-  CHROME,
+  findChromium(),
   [
     '--headless=new',
     '--disable-gpu',
@@ -179,7 +187,7 @@ const chrome = spawn(
     '--window-size=1440,980',
     'about:blank',
   ],
-  { stdio: 'ignore' },
+  { stdio: 'ignore', windowsHide: true },
 )
 
 const watchdog = setTimeout(() => {
@@ -195,6 +203,7 @@ const watchdog = setTimeout(() => {
 watchdog.unref?.()
 
 let exitCode = 0
+let proxy
 try {
   const target = await findPageTarget()
   const ws = new WebSocket(target.webSocketDebuggerUrl)
@@ -263,7 +272,7 @@ try {
     'a chapter card links into the chapter',
     (await evaluate(`document.querySelector('.cur-item.live .ghost-btn')?.getAttribute('href') ?? ''`)).startsWith('#/chapter/'),
   )
-  await screenshot('/tmp/k8slab-curriculum.png')
+  await screenshot('k8slab-curriculum.png')
 
   /* ---------------------------------------------------------------- chapter 1 */
   console.log('\n[1] chapter 1 — Pod')
@@ -293,7 +302,7 @@ try {
   await sleep(400)
   const yamlText = await evaluate(`document.querySelector('.yaml-scroll .yaml-code')?.innerText ?? ''`)
   check('object tab shows the selected node', yamlText.includes('kind: Node') && yamlText.includes('gpuCards'), yamlText.slice(0, 60))
-  await screenshot('/tmp/k8slab-object.png')
+  await screenshot('k8slab-object.png')
   await clickTerminalTab()
 
   await typeCommand('kubectl delete pod tenant-a-job -n tenant-a')
@@ -314,6 +323,8 @@ try {
   await typeCommand('kubectl describe pod broken-job -n tenant-b')
   check('describe pod explains the pull failure', (await termText()).includes('Failed to pull image'))
   check('experiment 6 ticks itself off', await waitFor(`document.querySelectorAll('.exp-item.done').length === 6`))
+  await typeCommand('kubectl apply -f web-demo-pod.yaml')
+  check('the CPU web Pod completes the introductory lab', await waitFor(`!!document.querySelector('#experiment-web-pod.done')`))
   check('all-done banner appears', (await evaluate(`!!document.querySelector('.all-done')`)) === true)
 
   /* ---------------------------------------------------------------- chapter 2 */
@@ -371,7 +382,9 @@ try {
 
   await typeCommand('kubectl delete deploy tenant-a-web -n tenant-a')
   check('experiment 8 ticks itself off', await waitFor(`document.querySelectorAll('.exp-item.done').length === 8`))
-  await screenshot('/tmp/k8slab-rollout.png')
+  await screenshot('k8slab-rollout.png')
+  await typeCommand('kubectl apply -f web-demo-deploy.yaml')
+  check('the CPU web app maintains two replicas', await waitFor(`!!document.querySelector('#experiment-web-deployment.done')`))
 
   /* ---------------------------------------------------------------- chapter 3 */
   console.log('\n[3] chapter 3 — Service')
@@ -389,18 +402,22 @@ try {
   await typeCommand('kubectl exec deploy/tenant-a-web -n tenant-a -- curl tenant-a-web')
   check('curl returns 200 with a serving pod', (await termText()).includes('200 OK'))
   check('experiment 2 ticks itself off', await waitFor(`document.querySelectorAll('.exp-item.done').length === 2`))
-  await screenshot('/tmp/k8slab-service.png')
+  await screenshot('k8slab-service.png')
 
   await typeCommand('kubectl scale deploy tenant-a-web --replicas=5 -n tenant-a')
   check('endpoints follow the scale-up', await waitFor(`document.querySelectorAll('.service-row .svc-ep').length === 5`))
   check('experiment 3 ticks itself off', await waitFor(`document.querySelectorAll('.exp-item.done').length === 3`))
 
-  await typeCommand('kubectl describe svc tenant-a-web -n tenant-a')
+  await typeCommand('kubectl describe svc missing-service -n tenant-a')
+  await typeCommand('kubectl describe svc tenant-a-web -n tenant-b')
+  check('wrong Service name or namespace stays incomplete', await doneCount() === 3)
+  await typeCommand('kubectl describe service/tenant-a-web --namespace=tenant-a')
   check('describe svc lists backing pods', (await termText()).includes('Backing pods'))
   check('experiment 4 ticks itself off', await waitFor(`document.querySelectorAll('.exp-item.done').length === 4`))
 
   await typeCommand('kubectl apply -f tenant-a-service-typo.yaml')
   check('a broken selector empties the endpoints', await waitFor(`document.querySelectorAll('.service-row .svc-ep.zero').length === 1`))
+  check('the learner must reproduce the failed request', await doneCount() === 4)
   await typeCommand('kubectl exec deploy/tenant-a-web -n tenant-a -- curl tenant-a-web')
   check('the refused request is explained', (await termText()).includes('Connection refused'))
   check('experiment 5 ticks itself off', await waitFor(`document.querySelectorAll('.exp-item.done').length === 5`))
@@ -412,9 +429,77 @@ try {
     (await termText()).includes('service/tenant-a-public created'),
   )
 
+  await typeCommand('kubectl apply -f web-demo-deploy.yaml')
+  await typeCommand('kubectl apply -f web-demo-service.yaml')
+  check('the CPU Service has two ready backends', await waitFor(`[...document.querySelectorAll('.service-row')].some(row =>
+    row.querySelector('.svc-name').textContent === 'web-demo' && row.querySelectorAll('.svc-ep:not(.zero)').length === 2)`))
+  await typeCommand('kubectl exec deploy/web-demo -- curl web-demo')
+  check('the CPU web app is reachable via its Service', await waitFor(`!!document.querySelector('#experiment-web-service.done')`))
+
+  await typeCommand('kubectl apply -f web-repair.yaml')
+  await typeCommand('kubectl exec deploy/web-demo -- curl web-repair')
+  check('the independent challenge reproduces the failed request', (await termText()).includes('Failed to connect to web-repair'))
+  await evaluate(`document.querySelector('#experiment-repair-service .link-btn').click()`)
+  check('the challenge reveals hints one at a time', await evaluate(`document.querySelectorAll('#experiment-repair-service .exp-hint').length === 1`))
+  await cdp.send('Page.navigate', { url: `${BASE}#/` })
+  await waitFor(`!!document.querySelector('.hero-actions .primary-btn')`)
+  check('home resumes the most recent unfinished chapter and experiment',
+    await evaluate(`document.querySelector('.hero-actions .primary-btn').getAttribute('href') === '#/chapter/service#experiment-repair-service'`))
+  await evaluate(`document.querySelector('.hero-actions .primary-btn').click()`)
+  check('resume scrolls the challenge into view', await waitFor(`(() => {
+    const bounds = document.querySelector('#experiment-repair-service')?.getBoundingClientRect()
+    return !!bounds && bounds.top >= 0 && bounds.top < window.innerHeight / 2
+  })()`))
+  await evaluate(`(() => {
+    document.querySelectorAll('.lab-tab')[2].click()
+    const select = document.querySelector('.editor-select')
+    select.value = 'web-repair.yaml'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
+  await evaluate(`(() => {
+    const el = document.querySelector('.editor-input')
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set
+    setter.call(el, el.value.replace('web-demo-v2', 'web-demo'))
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  await evaluate(`document.querySelector('.editor-toolbar .apply-btn').click()`)
+  check('the editor applies the repaired YAML', await waitFor(`[...document.querySelectorAll('.service-row')].some(row =>
+    row.querySelector('.svc-name').textContent === 'web-repair' && row.querySelectorAll('.svc-ep:not(.zero)').length === 2)`))
+  check('editing the selector alone does not pass without a successful request',
+    await evaluate(`!document.querySelector('#experiment-repair-service.done')`))
+  await reloadChapter()
+  check('refresh restores both completed troubleshooting steps',
+    await evaluate(`[...document.querySelectorAll('#experiment-repair-service .exp-steps li')].map(el => el.classList.contains('checked')).join() === 'true,true,false'`))
+  check('the terminal retains the failed request and successful YAML apply',
+    /Failed to connect to web-repair/.test(await termText()) && /service\/web-repair configured/.test(await termText()))
+  check('the previous request is available in command history', await evaluate(`(() => {
+    const input = document.querySelector('.term-input')
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }))
+    return Promise.resolve().then(() => input.value === 'kubectl exec deploy/web-demo -- curl web-repair')
+  })()`))
+  await clickTerminalTab()
+  await typeCommand('kubectl exec deploy/web-demo -- curl web-repair')
+  check('the challenge passes after verifying the repaired Service', await waitFor(`!!document.querySelector('#experiment-repair-service.done')`))
+  await evaluate(`document.querySelector('#experiment-repair-service .exp-restart').click()`)
+  check('restarting only clears this challenge and restores its failed backends', await waitFor(`(() => {
+    const challenge = document.querySelector('#experiment-repair-service')
+    const service = [...document.querySelectorAll('.service-row')].find(row => row.querySelector('.svc-name').textContent === 'web-repair')
+    return !challenge.classList.contains('done') && !challenge.querySelector('.exp-steps .checked') &&
+      !!service?.querySelector('.svc-ep.zero') && !!document.querySelector('#experiment-web-service.done')
+  })()`))
+  await typeCommand('kubectl get pods --show-labels')
+  await typeCommand('kubectl get nodes --show-labels')
+
   /* ---------------------------------------------------------------- chapter 4 */
   console.log('\n[4] chapter 4 — Scheduler')
-  await gotoChapter('scheduler')
+  await cdp.send('Page.navigate', { url: `${BASE}#/chapter/scheduler` })
+  await waitFor(`!!document.querySelector('#experiment-labels')`)
+  await sleep(450)
+  check('pod and node label commands from Service do not complete the Scheduler lab',
+    await evaluate(`!document.querySelector('#experiment-labels.done') && !!document.querySelector('.service-row')`))
+  await resetCluster()
+  await reloadChapter()
+  check('a reset cluster stays clear after refreshing', await evaluate(`!document.querySelector('.service-row')`))
 
   await typeCommand('kubectl get nodes --show-labels')
   check('labels are listed', (await termText()).includes('topology.kubernetes.io/zone=zone-a'))
@@ -458,7 +543,7 @@ try {
   await typeCommand('kubectl label node gpu-node-02 nvidia.com/mig.config=all-1g.5gb')
   check('the MIG badge appears', await waitFor(`[...document.querySelectorAll('.node-mode')].some((e) => e.innerText.includes('MIG'))`))
   check('experiment 3 ticks itself off', await waitFor(`document.querySelectorAll('.exp-item.done').length === 3`))
-  await screenshot('/tmp/k8slab-mig.png')
+  await screenshot('k8slab-mig.png')
 
   await typeCommand('kubectl apply -f mig-tenant-pod.yaml')
   check('experiment 4 ticks itself off', await waitFor(`document.querySelectorAll('.exp-item.done').length === 4`, 12000))
@@ -489,7 +574,7 @@ try {
   await typeCommand('kubectl scale deploy tenant-a-web --replicas=8 -n tenant-a')
   check('the quota strip appears', await waitFor(`!!document.querySelector('.quota-row')`))
   check('experiment 3 ticks itself off', await waitFor(`document.querySelectorAll('.exp-item.done').length === 3`, 12000))
-  await screenshot('/tmp/k8slab-quota.png')
+  await screenshot('k8slab-quota.png')
 
   await typeCommand('kubectl apply -f tenant-a-netpol-deny.yaml')
   await typeCommand('kubectl exec deploy/tenant-b-worker -n tenant-b -- curl tenant-a-web.tenant-a')
@@ -551,7 +636,7 @@ try {
   await typeCommand('kubectl apply -f tenant-b-ingress.yaml')
   check('two tenants end up on the same entry point', await waitFor(`document.querySelectorAll('.ingress-row').length === 2`))
   check('experiment 6 ticks itself off', await waitFor(`document.querySelectorAll('.exp-item.done').length === 6`))
-  await screenshot('/tmp/k8slab-ingress.png')
+  await screenshot('k8slab-ingress.png')
 
   /* ---------------------------------------------------------------- chapter 8 */
   console.log('\n[8] chapter 8 — HTTPS & cert-manager')
@@ -595,7 +680,7 @@ try {
   check('experiment 6 ticks itself off', await waitFor(`document.querySelectorAll('.exp-item.done').length === 6`, 15000))
   await typeCommand('kubectl describe certificate shop-cert-broken -n tenant-a')
   check('a missing issuer is reported by describe', /not found/.test(await termText()))
-  await screenshot('/tmp/k8slab-tls.png')
+  await screenshot('k8slab-tls.png')
 
   /* ---------------------------------------------------------------- editor */
   console.log('\n[9] YAML editor')
@@ -653,7 +738,7 @@ spec:
     'editor reports the yaml error with a line number',
     await waitFor(`(document.querySelector('.editor-error')?.innerText ?? '').includes('line 4')`),
   )
-  await screenshot('/tmp/k8slab-editor.png')
+  await screenshot('k8slab-editor.png')
 
   /* ---------------------------------------------------------------- quiz */
   console.log('\n[10] quiz types')
@@ -694,7 +779,7 @@ spec:
   await evaluate(`document.querySelector('.quiz-block .primary-btn').click()`)
   await sleep(500)
   check('quiz summary shows a score', /\d+ \/ \d+/.test(await evaluate(`document.querySelector('.quiz-final-score')?.innerText ?? ''`)))
-  await screenshot('/tmp/k8slab-quiz.png')
+  await screenshot('k8slab-quiz.png')
 
   /* ---------------------------------------------------------------- progress */
   console.log('\n[11] progress page')
@@ -706,13 +791,43 @@ spec:
   check('overall percentage is rendered', /%$/.test(pct), pct)
   check(
     'chapter 1 shows every experiment done',
-    await evaluate(`[...document.querySelectorAll('.progress-row')].some((row) => row.innerText.includes('6/6'))`),
+    await evaluate(`document.querySelector('.progress-row .pr-value').innerText === '7/7'`),
   )
   check(
     'a quiz score is recorded',
     await evaluate(`[...document.querySelectorAll('.pr-value')].some((el) => /\\d\\/\\d/.test(el.innerText))`),
   )
-  await screenshot('/tmp/k8slab-progress.png')
+  await screenshot('k8slab-progress.png')
+
+  const serviceReview = '.review-question:has(.review-experiment[href$="#experiment-repair-service"])'
+  await cdp.send('Page.navigate', { url: `${BASE}#/chapter/service#quiz` })
+  await waitFor(`location.hash.includes('/chapter/service') && document.querySelectorAll('.quiz-card .quiz-option').length === 3`)
+  await evaluate(`document.querySelectorAll('.quiz-card .quiz-option')[1].click()`)
+  await waitFor(`!!document.querySelector('.quiz-card .quiz-explain')`)
+  await cdp.send('Page.navigate', { url: `${BASE}#/progress#quiz-review` })
+  check('a missed question is saved even if the chapter quiz was not submitted',
+    await waitFor(`!!document.querySelector(${JSON.stringify(serviceReview)})`))
+  const previousReviewPage = await evaluate('performance.timeOrigin')
+  await cdp.send('Page.reload')
+  check('missed questions survive a refresh',
+    await waitFor(`performance.timeOrigin !== ${previousReviewPage} && !!document.querySelector(${JSON.stringify(serviceReview)})`))
+  await evaluate(`document.querySelector(${JSON.stringify(serviceReview)}).querySelector('.review-experiment').click()`)
+  check('a missed selector question links to the matching experiment',
+    await waitFor(`location.hash.endsWith('#experiment-repair-service') && !!document.querySelector('#experiment-repair-service')`))
+  await cdp.send('Page.navigate', { url: `${BASE}#/progress#quiz-review` })
+  await waitFor(`!!document.querySelector(${JSON.stringify(serviceReview)})`)
+  await evaluate(`document.querySelector(${JSON.stringify(serviceReview)}).querySelector('a').click()`)
+  check('single-question review only shows one question',
+    await waitFor(`document.querySelector('.quiz-count')?.textContent.trim() === '1 / 1' && location.hash.includes('review=selector-mismatch')`))
+  await evaluate(`document.querySelectorAll('.quiz-card .quiz-option')[0].click()`)
+  await evaluate(`document.querySelector('#quiz > .primary-btn').click()`)
+  check('correctly answering the missed question completes review',
+    await waitFor(`document.querySelector('.quiz-final-score')?.textContent.trim() === '1 / 1'`))
+  await cdp.send('Page.navigate', { url: `${BASE}#/progress#quiz-review` })
+  await waitFor(`!!document.querySelector('#quiz-review')`)
+  check('review removes the corrected question without marking the full quiz as taken',
+    await evaluate(`!document.querySelector(${JSON.stringify(serviceReview)}) &&
+      document.querySelector('.progress-row:nth-child(3) .pr-bar-row:nth-child(2) .pr-value').textContent.trim() === '—'`))
 
   /* ---------------------------------------------------------- real cluster */
   console.log('\n[12] real cluster sandbox')
@@ -744,24 +859,12 @@ spec:
   )
 
   // spin up the proxy against a stub kubectl so the whole browser → proxy → kubectl path runs
-  const stubDir = mkdtempSync(join(tmpdir(), 'k8slab-uistub-'))
-  const stubPath = join(stubDir, 'kubectl')
-  writeFileSync(
-    stubPath,
-    `#!/bin/sh
-case "$*" in
-  *"version --client"*) echo '{"clientVersion":{"gitVersion":"v1.31.0-stub"}}'; exit 0 ;;
-  *"--raw /version"*)   echo '{"gitVersion":"v1.31.2-stub"}'; exit 0 ;;
-  *"get namespace k8slab"*) echo 'k8slab'; exit 0 ;;
-  *) echo "STUB $*"; exit 0 ;;
-esac
-`,
-  )
-  chmodSync(stubPath, 0o755)
-  const proxy = spawn(process.execPath, ['sandbox/server.mjs', '--port', '8788'], {
-    env: { ...process.env, K8SLAB_KUBECTL: stubPath },
+  proxy = spawn(process.execPath, [
+    '--import', './test/kubectl-stub.mjs', 'sandbox/server.mjs', '--port', '8788', '--context', 'kind-k8slab',
+  ], {
+    env: { ...process.env, K8SLAB_TEST_SERVICE_STATE: join(screenshots, 'service-lab-stub.json') },
     stdio: 'ignore',
-    cwd: process.cwd(),
+    windowsHide: true,
   })
   await sleep(1200)
 
@@ -795,9 +898,26 @@ esac
 
   await evaluate(`document.querySelector('.sandbox-actions .primary-btn').click()`)
   check('applying the editor YAML goes through the proxy', await waitFor(`!!document.querySelector('.sandbox-output')`, 8000))
-  await screenshot('/tmp/k8slab-sandbox.png')
-
-  proxy.kill('SIGKILL')
+  await evaluate(`document.querySelector('#sandbox-service-lab .primary-btn').click()`)
+  check('the kind lesson sees two ready Web replicas and zero endpoints',
+    await waitFor(`[...document.querySelectorAll('.kind-service-state dd')].slice(0, 2).map(el => el.textContent).join() === '2,0'`))
+  const runProbe = () => evaluate(`document.querySelectorAll('#sandbox-service-lab .kind-service-actions button')[2].click()`)
+  await runProbe()
+  check('the in-cluster Job logs show HTTP 000 for the broken selector',
+    await waitFor(`document.querySelector('.kind-probe-result pre')?.textContent.includes('HTTP 000')`))
+  await evaluate(`(() => {
+    const input = document.querySelector('#kind-service-selector')
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+    setter.call(input, 'k8slab-web-demo')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.form.requestSubmit()
+  })()`)
+  check('updating the selector restores two endpoints',
+    await waitFor(`document.querySelectorAll('.kind-service-state dd')[1]?.textContent === '2'`))
+  await runProbe()
+  check('the in-cluster Job logs show HTTP 200 after repair',
+    await waitFor(`document.querySelector('.kind-probe-result pre')?.textContent.includes('HTTP 200')`))
+  await screenshot('k8slab-sandbox.png')
 
   /* ---------------------------------------------------------------- english */
   console.log('\n[13] language switch + mobile')
@@ -807,7 +927,7 @@ esac
     'english copy renders',
     /Real cluster sandbox/i.test(await evaluate(`document.querySelector('.sandbox-hero h1')?.innerText ?? ''`)),
   )
-  await screenshot('/tmp/k8slab-en.png')
+  await screenshot('k8slab-en.png')
   await evaluate(`document.querySelector('.lang-btn').click()`)
   await sleep(300)
 
@@ -816,9 +936,101 @@ esac
   await sleep(1600)
   const overflow = await evaluate(`document.documentElement.scrollWidth > window.innerWidth + 1`)
   check('no horizontal overflow at 390px', overflow === false, `scrollWidth=${await evaluate('document.documentElement.scrollWidth')}`)
-  await screenshot('/tmp/k8slab-mobile.png')
+  await screenshot('k8slab-mobile.png')
 
-  console.log('\n[14] console hygiene')
+  console.log('\n[14] standalone troubleshooting challenges')
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 980, deviceScaleFactor: 1, mobile: false })
+  const editYaml = (from, to) => evaluate(`(() => {
+    const editor = document.querySelector('.editor-input')
+    editor.value = editor.value.replace(${JSON.stringify(from)}, ${JSON.stringify(to)})
+    editor.dispatchEvent(new Event('input', { bubbles: true }))
+  })()`)
+  const finished = `!!document.querySelector('.challenge-debrief')`
+  const checks = `document.querySelectorAll('.challenge .exp-steps .checked').length`
+  await clickTerminalTab()
+  await typeCommand('kubectl label node gpu-node-01 workspace=course')
+  await editYaml('', '# course-only-draft\n')
+  await cdp.send('Page.navigate', { url: `${BASE}#/` })
+  check('home links to both standalone scenarios', await waitFor('document.querySelectorAll("#challenges .map-card").length === 2'))
+  await evaluate(`document.querySelector('#challenges .map-card').click()`)
+  check('Service scenario starts with the wrong selector and no completed steps', await waitFor(`
+    document.querySelector('.challenge .editor-input')?.value.includes('web-demo-v2') && ${checks} === 0`))
+  await evaluate(`document.querySelector('.challenge-command button').click()`)
+  check('Service already has running Pods and the first in-cluster request fails', await waitFor(`
+    document.querySelector('.term-out').textContent.includes('Failed to connect to web-repair') && ${checks} === 1`))
+  await editYaml('web-demo-v2', 'web-demo')
+  await reloadChapter()
+  check('challenge refresh restores the diagnosis and the unapplied YAML draft', await evaluate(`
+    ${checks} === 1 && !document.querySelector('.editor-input').value.includes('web-demo-v2')`))
+  await evaluate(`document.querySelector('.challenge-actions .primary-btn').click(); document.querySelector('.apply-btn').click()`)
+  check('fixing the selector still requires a successful request', await waitFor(`${checks} === 2 && !(${finished})`))
+  await evaluate(`document.querySelector('.challenge-command button').click()`)
+  check('a second request returns HTTP 200 and unlocks the Service debrief', await waitFor(`
+    ${finished} && document.querySelector('.term-out').textContent.includes('HTTP/1.1 200 OK')`))
+
+  // Capture the link given to the browser clipboard independently of OS permissions.
+  const expectedChallengeUrl = JSON.stringify(`${BASE}#/challenge/service-selector`)
+  await evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    async writeText(value) { document.body.dataset.copiedChallenge = value }
+  }}); document.querySelector('[data-testid="challenge-share"]').click()`)
+  check('the share button copies a link without learner state', await waitFor(`
+    document.body.dataset.copiedChallenge === ${expectedChallengeUrl} && !!document.querySelector('.challenge-share')`))
+  await evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+    document.querySelector('[data-testid="challenge-share"]').click()`)
+  check('the copy fallback exposes the same URL', await waitFor(`
+    document.querySelector('.challenge-url')?.value === ${expectedChallengeUrl}`))
+  const copiedUrl = await evaluate(`document.querySelector('.challenge-url').value`)
+  const { targetId } = await cdp.send('Target.createTarget', { url: copiedUrl, background: true })
+  const newPage = (await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json()).find((tab) => tab.id === targetId)
+  const newSocket = new WebSocket(newPage.webSocketDebuggerUrl)
+  await new Promise((resolve, reject) => {
+    newSocket.addEventListener('open', resolve)
+    newSocket.addEventListener('error', reject)
+  })
+  const recipient = new CDP(newSocket)
+  try {
+    let fresh = false
+    for (let i = 0; i < 40 && !fresh; i++) {
+      const { result } = await recipient.send('Runtime.evaluate', { expression: `
+        Boolean(document.querySelector('.challenge .editor-input')?.value.includes('web-demo-v2') && ${checks} === 0)`, returnByValue: true })
+      fresh = result.value === true
+      if (!fresh) await sleep(100)
+    }
+    check('a recipient in a fresh tab opens the initial fault', fresh)
+  } finally {
+    newSocket.close()
+    await cdp.send('Target.closeTarget', { targetId })
+  }
+
+  await cdp.send('Page.navigate', { url: `${BASE}#/challenge/gpu-mig` })
+  check('the GPU scenario starts with an independent terminal and Pod YAML', await waitFor(`
+    document.querySelector('.challenge .editor-input')?.value.includes('whole-card-job') && ${checks} === 0 &&
+    !document.querySelector('.term-out').textContent.includes('web-repair')`))
+  await evaluate(`document.querySelectorAll('.challenge-command button')[0].click(); document.querySelectorAll('.challenge-command button')[1].click()`)
+  check('GPU diagnosis requires reading both the scheduling event and the MIG resource', await waitFor(`
+    ${checks} === 2 && document.querySelector('.term-out').textContent.includes('Insufficient nvidia.com/gpu') &&
+    document.querySelector('.term-out').textContent.includes('nvidia.com/mig-1g.5gb: 56')`))
+  await typeCommand('kubectl delete pod whole-card-job -n tenant-b')
+  await editYaml('nvidia.com/gpu:', 'nvidia.com/mig-1g.5gb:')
+  await typeCommand('kubectl apply -f editor.yaml')
+  check('GPU challenge shows a debrief only after the job runs on a MIG slice', await waitFor(finished))
+  await screenshot('k8slab-challenge-gpu.png')
+  await evaluate(`document.querySelector('.challenge-actions .link-btn').click()`)
+  check('restart clears GPU evidence and restores the bad request', await waitFor(`
+    ${checks} === 0 && !(${finished}) && document.querySelector('.editor-input').value.includes('nvidia.com/gpu:')`))
+
+  await cdp.send('Page.navigate', { url: copiedUrl })
+  check('switching back restores the first challenge debrief', await waitFor(`${finished} && ${checks} === 3`))
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true })
+  check('a completed challenge fits a 390px viewport', await evaluate(`document.documentElement.scrollWidth <= window.innerWidth + 1`))
+  await cdp.send('Page.navigate', { url: `${BASE}#/chapter/service` })
+  await waitFor(`!!document.querySelector('.chapter:not(.challenge) .term-input')`)
+  await typeCommand('kubectl get nodes --show-labels')
+  check('the course cluster and editor draft survive both challenges', await evaluate(`
+    document.querySelector('.term-out').textContent.includes('workspace=course') &&
+    document.querySelector('.editor-input').value.includes('course-only-draft')`))
+
+  console.log('\n[15] console hygiene')
   // The sandbox page probes http://127.0.0.1:8787 on mount (nothing listens there by
   // default) and the proxy answers 403 for a blocked command on purpose. Both show
   // up as network errors in the console log; anything else is a real regression.
@@ -842,6 +1054,7 @@ esac
     console.log('all UI checks passed\n')
   }
   try {
+    proxy?.kill()
     chrome.kill('SIGKILL')
   } catch {
     /* ignore */

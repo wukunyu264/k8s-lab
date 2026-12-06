@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import SandboxTerminal from '../components/SandboxTerminal.vue'
+import KindServiceLab from '../components/KindServiceLab.vue'
 import { sandboxUrl, fetchHealth, applySandboxYaml, resetSandbox, type SandboxHealth } from '../sandbox/client'
 import { editorYaml } from '../sim/editorStore'
 import { l, t } from '../i18n'
@@ -10,13 +11,23 @@ const health = ref<SandboxHealth | null>(null)
 const checking = ref(true)
 const message = ref<{ text: string; ok: boolean } | null>(null)
 const terminal = ref<InstanceType<typeof SandboxTerminal> | null>(null)
+const serviceLabBusy = ref(false)
+const serviceLabKey = ref(0)
 
 const ready = computed(() => !!health.value && health.value.kubectl && health.value.reachable && health.value.namespaceReady)
 
+watch(sandboxUrl, () => {
+  health.value = null
+  message.value = null
+  serviceLabKey.value++
+})
+
 async function check() {
   checking.value = true
-  const result = await fetchHealth()
+  const url = sandboxUrl.value
+  const result = await fetchHealth(url)
   checking.value = false
+  if (url !== sandboxUrl.value) return
   if ('error' in result && typeof result.error === 'string' && !('namespace' in result)) {
     health.value = {
       ok: false,
@@ -50,6 +61,7 @@ async function reset() {
     return
   }
   const res = await resetSandbox()
+  if (res.ok) serviceLabKey.value++
   message.value = { text: (res.stdout || res.stderr || 'reset').trim(), ok: res.ok }
 }
 
@@ -68,12 +80,12 @@ const setupSteps = computed(() => [
   },
   {
     title: l({ zh: '检查连接并准备命名空间', en: 'Check the connection' }) as string,
-    cmd: 'node sandbox/check.mjs',
+    cmd: 'node sandbox/check.mjs --context kind-k8slab',
     note: l({ zh: '只读检查 + 创建 k8slab 命名空间，不动别的东西。', en: 'Read-only checks plus creating the k8slab namespace.' }) as string,
   },
   {
     title: l({ zh: '在本机启动沙箱代理', en: 'Start the local proxy' }) as string,
-    cmd: 'node sandbox/server.mjs',
+    cmd: 'node sandbox/server.mjs --context kind-k8slab',
     note: l({ zh: '只监听 127.0.0.1，浏览器通过它执行 kubectl。', en: 'Listens on 127.0.0.1 only; the browser reaches kubectl through it.' }) as string,
   },
 ])
@@ -88,8 +100,8 @@ const setupSteps = computed(() => [
       <p class="sandbox-sub">
         {{
           l({
-            zh: '前面六章的模拟器教的是「为什么」。这里是同一套操作，跑在你自己的 kind 集群上——真的调度、真的滚动更新、真的报错。',
-            en: 'The six chapters teach you why. This page runs the same operations against your own kind cluster — real scheduling, real rollouts, real error messages.',
+            zh: '在你自己的 kind 集群上练习真实的调度、滚动更新和故障排查。课程模拟器与本地 kind 沙箱各自维护资源。',
+            en: 'Practice scheduling, rolling updates, and troubleshooting on your own kind cluster. The simulator and your local kind sandbox maintain their own resources.',
           })
         }}
       </p>
@@ -103,7 +115,7 @@ const setupSteps = computed(() => [
         </span>
         <span v-if="health?.serverVersion" class="status-version">{{ health.serverVersion }}</span>
         <span v-if="health?.context" class="status-version">{{ health.context }}</span>
-        <button class="chip-btn" :disabled="checking" @click="check">
+        <button class="chip-btn" :disabled="checking || serviceLabBusy" @click="check">
           {{ checking ? '…' : l({ zh: '重新检测', en: 'Recheck' }) }}
         </button>
       </div>
@@ -126,10 +138,17 @@ const setupSteps = computed(() => [
       <p v-if="health?.error" class="status-error">{{ health.error }}</p>
 
       <div class="status-url">
-        <label>{{ l({ zh: '代理地址', en: 'Proxy URL' }) }}</label>
-        <input v-model="sandboxUrl" class="sandbox-url-input" spellcheck="false" />
+        <label for="sandbox-url">{{ l({ zh: '代理地址', en: 'Proxy URL' }) }}</label>
+        <input id="sandbox-url" v-model="sandboxUrl" class="sandbox-url-input" :disabled="serviceLabBusy" spellcheck="false" />
       </div>
     </section>
+
+    <KindServiceLab
+      :key="serviceLabKey"
+      :ready="ready"
+      :context="health?.context ?? null"
+      @busy="serviceLabBusy = $event"
+    />
 
     <template v-if="ready">
       <section class="sandbox-lab">
@@ -137,8 +156,8 @@ const setupSteps = computed(() => [
       </section>
 
       <section class="sandbox-actions">
-        <button class="primary-btn" @click="applyEditor">{{ l({ zh: '应用编辑器里的 YAML', en: 'Apply the YAML from the editor' }) }}</button>
-        <button class="ghost-btn" @click="reset">{{ l({ zh: '重置命名空间', en: 'Reset namespace' }) }}</button>
+        <button class="primary-btn" :disabled="serviceLabBusy" @click="applyEditor">{{ l({ zh: '应用编辑器里的 YAML', en: 'Apply the YAML from the editor' }) }}</button>
+        <button class="ghost-btn" :disabled="serviceLabBusy" @click="reset">{{ l({ zh: '重置命名空间', en: 'Reset namespace' }) }}</button>
         <p class="sandbox-hint">
           {{
             l({

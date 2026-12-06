@@ -1,5 +1,11 @@
-import { cluster, endpointsOf, findDeployment, findService, podsOfDeployment, runningOfDeployment } from '../sim/cluster'
+import { endpointsOf, findDeployment, findService, observed, podsOfDeployment, runningOfDeployment } from '../sim/cluster'
 import type { Chapter } from './types'
+
+function observedTenantRequest(outcome: 'open' | 'denied' | 'allowed') {
+  return observed('tenancy', (entry) => entry.kind === 'service-policy' &&
+    entry.from === 'tenant-b' && entry.namespace === 'tenant-a' &&
+    entry.name === 'tenant-a-web' && entry.outcome === outcome)
+}
 
 export const chapterTenancy: Chapter = {
   slug: 'tenancy',
@@ -152,7 +158,7 @@ spec:
         zh: '注意目标写法：service.namespace。默认集群内网络全通，所以会返回 200。',
         en: 'Note the target form: service.namespace. The cluster network is open by default, so you get a 200.',
       },
-      check: () => cluster.stats.networkAllowed,
+      check: () => observedTenantRequest('open'),
     },
     {
       id: 'quota',
@@ -169,7 +175,7 @@ spec:
       check: () => {
         const d = findDeployment('tenant-a-web', 'tenant-a')
         if (!d) return false
-        return d.replicas >= 8 && podsOfDeployment(d).length === 6 && cluster.stats.quotaRejected
+        return d.replicas >= 8 && podsOfDeployment(d).length === 6 && d.lastError.includes('exceeded quota')
       },
     },
     {
@@ -187,7 +193,7 @@ spec:
         zh: 'curl 会一直超时到最后失败。用 kubectl get netpol -n tenant-a 看策略的 ALLOW-FROM 是空。',
         en: 'curl eventually fails after a timeout. kubectl get netpol -n tenant-a shows an empty ALLOW-FROM.',
       },
-      check: () => cluster.stats.networkBlocked,
+      check: () => observedTenantRequest('denied'),
     },
     {
       id: 'allow',
@@ -204,25 +210,28 @@ spec:
         zh: '策略是「叠加放行」：同名覆盖后，ALLOW-FROM 里出现 tenant-b，请求又通了。',
         en: 'Policies are additive: after the overwrite, ALLOW-FROM lists tenant-b and requests flow again.',
       },
-      check: () => cluster.stats.networkAllowedWithPolicy,
+      check: () => observedTenantRequest('allowed'),
     },
     {
       id: 'inspect',
       title: { zh: '把三家的情况看明白', en: 'Read the whole picture' },
       goal: {
-        zh: '一条命令看清所有租户的配额和网络策略现状。',
-        en: 'One command to see every tenant\'s quotas and policies.',
+        zh: '分别查看所有租户的配额和网络策略。',
+        en: 'Inspect the quota list and the network policy list across all namespaces.',
       },
       commands: ['kubectl get quota -A', 'kubectl get netpol -A'],
       hint: {
         zh: '配额和策略都是 namespace 级的；平台方的日常工作就是盯着这两张表。',
         en: 'Quotas and policies are namespace-scoped; watching these two lists is the platform team\'s daily job.',
       },
-      check: () => cluster.commands.some((c) => /get\s+(quota|resourcequota|netpol|networkpolicy)/.test(c.raw)),
+      check: () => observed('tenancy', (entry) => entry.kind === 'policy-list' && entry.resource === 'quota') &&
+        observed('tenancy', (entry) => entry.kind === 'policy-list' && entry.resource === 'netpol'),
     },
   ],
   quiz: [
     {
+      id: 'namespace-boundary',
+      experimentId: 'default-open',
       type: 'choice',
       q: {
         zh: '只创建 Namespace、不配配额和网络策略，能做到什么？',
@@ -240,6 +249,8 @@ spec:
       },
     },
     {
+      id: 'tenant-isolation',
+      experimentId: 'inspect',
       type: 'multi',
       q: {
         zh: '下面哪些是「租户隔离」真正需要的东西？',
@@ -258,6 +269,8 @@ spec:
       },
     },
     {
+      id: 'tenant-onboarding',
+      experimentId: 'baseline',
       type: 'order',
       q: {
         zh: '把一个新客户从下单排到跑起来，正确的顺序是什么？',

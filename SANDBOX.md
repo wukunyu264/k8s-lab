@@ -39,10 +39,10 @@ docker info                           # 能看到 Server Version 才算通了
 kind create cluster --name k8slab --config sandbox/kind-cluster.yaml
 
 # 2. 检查连接，并创建 k8slab 命名空间
-node sandbox/check.mjs
+node sandbox/check.mjs --context kind-k8slab
 
 # 3. 启动本地代理（默认 127.0.0.1:8787）
-node sandbox/server.mjs
+node sandbox/server.mjs --context kind-k8slab
 
 # 4. 打开 http://127.0.0.1:5173/#/sandbox ，点「重新检测」
 ```
@@ -87,6 +87,16 @@ node sandbox/check.mjs --context kind-k8slab
 ---
 
 ## 拿它教什么
+
+### 用真实集群排查 Service
+
+从第 3 章的“恢复 Web 服务”跳到沙箱，点“部署故障场景”。实验会在代理配置的命名空间内启动两个 Nginx 副本和一个 selector 拼写有误的 ClusterIP Service。Pod 就绪后，EndpointSlice 中仍没有可用后端。
+
+1. 点“发起 HTTP 探测”，查看 Job 日志中的连接错误和 `HTTP 000`。
+2. 对照页面里的 Pod 标签和 Service selector，修改 `spec.selector.app`。等待页面显示两个可用后端。
+3. 再发一次 HTTP 探测，查看 Job 日志中的 `HTTP 200`。
+
+Web 副本和探测 Job 共用官方 `nginx:stable` 镜像。Job 使用镜像自带的 curl 访问本练习的 Service，运行完 10 分钟后由集群自动清理。要在已有的本地 kind 沙箱里运行同一套验收流程，可执行 `pnpm test:kind-service`。
 
 1. **真实滚动更新**：在 `/chapter/deployment` 读到的概念，到沙箱里 `kubectl set image` 一次，看着 `kubectl get pods -w` 里旧 Pod 一个个退场。
 2. **真实的 Pending**：把编辑器里带 `nvidia.com/gpu: 1` 的 Pod apply 上去，你会拿到真实的 `0/3 nodes are available: 3 Insufficient nvidia.com/gpu` —— 没有 GPU 的笔记本集群给出的答案，和真实机房拒绝你的理由一模一样。

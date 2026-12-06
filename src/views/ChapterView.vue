@@ -16,6 +16,7 @@ import { highlightYaml } from '../sim/yaml'
 
 const route = useRoute()
 const chapter = computed(() => chapterBySlug(route.params.slug))
+const quizReview = computed(() => typeof route.query.review === 'string' ? route.query.review : '')
 
 const stats = computed(() =>
   chapter.value ? chapterStats(chapter.value) : { done: 0, total: 0, pct: 0, complete: false, quiz: undefined, quizDone: false, finished: false },
@@ -37,11 +38,6 @@ watch(
   },
   { immediate: true },
 )
-
-watch(
-  () => route.params.slug,
-  () => window.scrollTo({ top: 0 }),
-)
 </script>
 
 <template>
@@ -61,6 +57,7 @@ watch(
           <div class="progress-bar"><i :style="{ width: `${stats.pct}%` }" /></div>
           <span class="progress-text">{{ stats.done }} / {{ stats.total }} {{ t('exp.title') }}</span>
         </div>
+        <RouterLink :to="{ hash: '#experiments' }" class="ghost-btn small">{{ t('exp.title') }} ↓</RouterLink>
       </header>
 
       <article class="prose">
@@ -106,17 +103,20 @@ watch(
             <span class="tip-icon">🔎</span>
             <span>{{ l(section.tip) }}</span>
           </div>
+          <p v-if="section.reference">
+            <a :href="section.reference.url">{{ l(section.reference.title) }}</a>
+          </p>
         </section>
       </article>
     </div>
 
     <div class="lab-wrap">
-      <LabPanel />
+      <LabPanel :chapter-slug="chapter.slug" />
     </div>
 
     <div class="chapter-tail">
       <ExperimentList :chapter="chapter" />
-      <QuizRunner :key="chapter.slug" :chapter="chapter" />
+      <QuizRunner :key="quizReview" :chapter="chapter" :review="quizReview" />
 
       <nav class="chapter-nav">
         <RouterLink to="/" class="ghost-btn">{{ t('nav.backHome') }}</RouterLink>

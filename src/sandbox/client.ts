@@ -54,11 +54,11 @@ function normalize(url: string): string {
   return url.trim().replace(/\/+$/, '')
 }
 
-async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 25_000): Promise<T> {
+async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 25_000, baseUrl = sandboxUrl.value): Promise<T> {
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetch(`${normalize(sandboxUrl.value)}${path}`, {
+    const res = await fetch(`${normalize(baseUrl)}${path}`, {
       ...init,
       signal: controller.signal,
       headers: { 'content-type': 'application/json', ...(init.headers ?? {}) },
@@ -71,31 +71,31 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 25_0
   }
 }
 
-export async function fetchHealth(): Promise<SandboxHealth | { ok: false; error: string }> {
+export async function fetchHealth(baseUrl = sandboxUrl.value): Promise<SandboxHealth | { ok: false; error: string }> {
   try {
-    return await request<SandboxHealth>('/api/health', { method: 'GET' }, 6000)
+    return await request<SandboxHealth>('/api/health', { method: 'GET' }, 6000, baseUrl)
   } catch (err) {
     return {
       ok: false,
       error:
         err instanceof DOMException && err.name === 'AbortError'
           ? 'the proxy did not answer in time'
-          : `cannot reach ${normalize(sandboxUrl.value)} — is the proxy running?`,
+          : `cannot reach ${normalize(baseUrl)} — is the proxy running?`,
     }
   }
 }
 
-export async function runSandboxCommand(command: string): Promise<CommandResult> {
+export async function runSandboxCommand(command: string, baseUrl?: string): Promise<CommandResult> {
   try {
-    return await request<CommandResult>('/api/exec', { method: 'POST', body: JSON.stringify({ command }) })
+    return await request<CommandResult>('/api/exec', { method: 'POST', body: JSON.stringify({ command }) }, undefined, baseUrl)
   } catch (err) {
     return { ok: false, stdout: '', stderr: `proxy unreachable: ${(err as Error).message}` }
   }
 }
 
-export async function applySandboxYaml(yaml: string): Promise<CommandResult> {
+export async function applySandboxYaml(yaml: string, baseUrl?: string): Promise<CommandResult> {
   try {
-    return await request<CommandResult>('/api/apply', { method: 'POST', body: JSON.stringify({ yaml }) })
+    return await request<CommandResult>('/api/apply', { method: 'POST', body: JSON.stringify({ yaml }) }, undefined, baseUrl)
   } catch (err) {
     return { ok: false, stdout: '', stderr: `proxy unreachable: ${(err as Error).message}` }
   }

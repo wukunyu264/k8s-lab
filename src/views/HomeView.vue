@@ -1,11 +1,13 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import TrafficFlow from '../components/TrafficFlow.vue'
 import { chapters, roadmap } from '../content'
-import { chapterStats, lastVisitedChapter, overallStats } from '../composables/useProgress'
+import { challenges, challengeLocation } from '../content/challenges'
+import { chapterLocation, chapterStats, learningTarget, overallStats } from '../composables/useProgress'
 import { l, t } from '../i18n'
 
-const overall = overallStats(chapters)
+const overall = computed(() => overallStats(chapters))
 
 function statsFor(slug?: string) {
   const ch = chapters.find((c) => c.slug === slug)
@@ -16,22 +18,11 @@ function ctaLabel(slug?: string): string {
   const stats = statsFor(slug)
   if (!stats) return t('home.soon')
   if (stats.finished) return t('home.review')
-  if (stats.done > 0 || stats.quizDone) return t('home.continue')
+  if (stats.started) return t('home.continue')
   return t('home.start')
 }
 
-function continueTarget(): { slug: string; label: string } {
-  const last = lastVisitedChapter()
-  const inProgress = chapters.find((c) => {
-    const stats = chapterStats(c)
-    return stats.done > 0 && !stats.finished
-  })
-  const target = inProgress ?? (last ? chapters.find((c) => c.slug === last.slug) : undefined) ?? chapters[0]
-  const label = overall.chaptersStarted > 0 ? t('home.continue') : t('home.hero.cta')
-  return { slug: target.slug, label }
-}
-
-const target = continueTarget()
+const target = computed(() => learningTarget(chapters))
 
 const features = [
   { key: 1, icon: '🧠' },
@@ -60,7 +51,9 @@ function pad(n: number): string {
         <h1>{{ t('home.hero.title') }}</h1>
         <p class="hero-desc">{{ t('home.hero.desc') }}</p>
         <div class="hero-actions">
-          <RouterLink :to="`/chapter/${target.slug}`" class="primary-btn">{{ target.label }} →</RouterLink>
+          <RouterLink :to="chapterLocation(target)" class="primary-btn">
+            {{ overall.chaptersStarted ? ctaLabel(target.slug) : t('home.hero.cta') }} →
+          </RouterLink>
           <RouterLink to="/curriculum" class="ghost-btn">{{ t('home.hero.secondary') }} →</RouterLink>
         </div>
         <div class="hero-progress-row">
@@ -100,6 +93,21 @@ function pad(n: number): string {
     </section>
 
     <TrafficFlow />
+
+    <section id="challenges" class="home-challenges">
+      <header class="section-head">
+        <div>
+          <h2>{{ l({ zh: '动手排障', en: 'Troubleshooting challenges' }) }}</h2>
+          <p>{{ l({ zh: '直接进入故障现场，用 kubectl 定位问题。', en: 'Open a preconfigured incident and diagnose it with kubectl.' }) }}</p>
+        </div>
+      </header>
+      <div class="challenge-grid">
+        <RouterLink v-for="challenge in challenges" :key="challenge.id" :to="challengeLocation(challenge.id)" class="map-card available">
+          <h3>{{ l(challenge.title) }}</h3>
+          <span class="map-cta">{{ l({ zh: '开始排障', en: 'Start the challenge' }) }} →</span>
+        </RouterLink>
+      </div>
+    </section>
 
     <section id="map" class="map">
       <header class="section-head">

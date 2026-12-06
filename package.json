@@ -14,6 +14,7 @@
     "verify": "npm run typecheck && npm run build && npm run test && npm run test:sandbox",
     "sandbox": "node sandbox/server.mjs",
     "sandbox:check": "node sandbox/check.mjs",
+    "test:kind-service": "node scripts/test-kind-service.mjs",
     "test:sandbox": "node test/sandbox.test.mjs"
   },
   "dependencies": {

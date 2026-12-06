@@ -1,20 +1,24 @@
-import { cluster, findPod } from '../sim/cluster'
+import { findPod, observed } from '../sim/cluster'
 import type { Chapter } from './types'
-
-function ranCommand(re: RegExp): boolean {
-  return cluster.commands.some((c) => re.test(c.raw))
-}
 
 export const chapterPod: Chapter = {
   slug: 'pod',
   index: 1,
-  minutes: 12,
+  minutes: 14,
   title: { zh: 'Pod：最小的调度单位', en: 'Pods: the smallest scheduling unit' },
   subtitle: {
     zh: '一个容器跑起来之前，K8s 到底做了什么',
     en: 'What Kubernetes actually does before your container runs',
   },
   sections: [
+    {
+      id: 'web-intro',
+      heading: { zh: '用普通 Web 应用入门', en: 'Start with a simple web app' },
+      body: {
+        zh: ['先用 Nginx 运行一个纯 CPU 的 Pod，观察它怎么从 Pending 变成 Running。接下来两章会用同一个镜像练习副本和访问。'],
+        en: ['Start a CPU-only Nginx Pod and watch it go from Pending to Running. The next two chapters use the same image to practice replicas and networking.'],
+      },
+    },
     {
       id: 'scene',
       heading: { zh: '先把场景摆出来', en: 'Set the scene' },
@@ -135,6 +139,14 @@ export const chapterPod: Chapter = {
   ],
   experiments: [
     {
+      id: 'web-pod',
+      title: { zh: '入门 · 运行一个 Web Pod', en: 'Start here · Run a web Pod' },
+      goal: { zh: '让 default 命名空间中的 web-demo Pod 进入 Running 状态。', en: 'Get the web-demo Pod in the default namespace to Running.' },
+      commands: ['kubectl apply -f web-demo-pod.yaml', 'kubectl get pods'],
+      hint: { zh: '刚提交时可能看到 Pending，等调度和镜像准备完成后再查一次。', en: 'The Pod may start in Pending. Check again once scheduling and image preparation finish.' },
+      check: () => findPod('web-demo', 'default')?.phase === 'Running',
+    },
+    {
       id: 'pool',
       title: { zh: '看看卡池有多大', en: 'Size up the GPU pool' },
       goal: {
@@ -146,7 +158,7 @@ export const chapterPod: Chapter = {
         zh: '-o wide 会多显示 GPU / CPU / 内存的占用情况。',
         en: '-o wide adds GPU / CPU / memory usage columns.',
       },
-      check: () => ranCommand(/get\s+node/) || ranCommand(/get\s+no\b/),
+      check: () => observed('pod', (entry) => entry.kind === 'node-list'),
     },
     {
       id: 'first-pod',
@@ -177,7 +189,10 @@ export const chapterPod: Chapter = {
         zh: 'describe node 会逐个列出卡号，以及每张卡归哪个 Pod。',
         en: 'describe node lists every card index and which Pod owns it.',
       },
-      check: () => cluster.stats.describedNode,
+      check: () => {
+        const pod = findPod('tenant-a-job', 'tenant-a')
+        return !!pod && observed('pod', (entry) => entry.kind === 'node-description' && entry.gpuPodUids.includes(pod.uid))
+      },
     },
     {
       id: 'delete-bare',
@@ -191,7 +206,8 @@ export const chapterPod: Chapter = {
         zh: '删完等两秒，再 kubectl get pods -A 看一眼。它不会自己回来。',
         en: 'Wait two seconds, then run kubectl get pods -A. It will not come back.',
       },
-      check: () => cluster.stats.sawBarePodVanish,
+      check: () => observed('pod', (entry) => entry.kind === 'pod-deletion' &&
+        entry.name === 'tenant-a-job' && entry.namespace === 'tenant-a' && entry.owner === null && entry.phase === 'Running'),
     },
     {
       id: 'too-many',
@@ -222,12 +238,15 @@ export const chapterPod: Chapter = {
         zh: '先 apply，再 kubectl describe pod broken-job -n tenant-b，看最后那段 Events。',
         en: 'Apply first, then kubectl describe pod broken-job -n tenant-b and read the Events block.',
       },
-      check: () =>
-        cluster.stats.sawImagePullError && ranCommand(/describe\s+pod\s+broken-job/),
+      check: () => observed('pod', (entry) =>
+        entry.kind === 'pod-description' && entry.name === 'broken-job' &&
+        entry.namespace === 'tenant-b' && entry.phase === 'ImagePullBackOff'),
     },
   ],
   quiz: [
     {
+      id: 'gpu-fit',
+      experimentId: 'too-many',
       type: 'choice',
       q: {
         zh: '一个 Pod 写了 nvidia.com/gpu: 2，但某台机器上只剩 1 张空闲卡。K8s 会怎么做？',
@@ -254,6 +273,8 @@ export const chapterPod: Chapter = {
       },
     },
     {
+      id: 'bare-pod-deletion',
+      experimentId: 'delete-bare',
       type: 'choice',
       q: {
         zh: '你手动删掉一个裸 Pod 之后，谁负责把它重建起来？',

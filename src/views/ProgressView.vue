@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { chapters, roadmap } from '../content'
-import { chapterStats, overallStats, progress, resetProgress } from '../composables/useProgress'
+import { chapterLocation, chapterStats, experimentAnchor, missedQuestions, overallStats, progress, resetProgress } from '../composables/useProgress'
 import { l, t } from '../i18n'
 
 const overall = computed(() => overallStats(chapters))
@@ -15,12 +15,19 @@ const rows = computed(() =>
       chapter: ch,
       stats,
       lastVisited,
-      state: stats.finished ? 'finished' : stats.done > 0 || stats.quizDone ? 'progress' : 'new',
+      state: stats.finished ? 'finished' : stats.started ? 'progress' : 'new',
     }
   }),
 )
 
 const upcoming = roadmap.filter((item) => !item.slug)
+const reviewGroups = computed(() =>
+  chapters.map((chapter) => ({ chapter, questions: missedQuestions(chapter) })).filter((group) => group.questions.length),
+)
+
+function quizReviewLink(slug: string, review: string) {
+  return { name: 'chapter', params: { slug }, query: { review }, hash: '#quiz' }
+}
 
 function onReset() {
   if (window.confirm(l({ zh: '确定清空全部学习进度？', en: 'Clear all learning progress?' }) as string)) {
@@ -62,7 +69,7 @@ function when(ts?: number): string {
           </svg>
           <div class="ring-label">
             <strong>{{ overall.pct }}%</strong>
-            <span>{{ l({ zh: '总进度', en: 'overall' }) }}</span>
+            <span>{{ l({ zh: '实验完成率', en: 'Labs completed' }) }}</span>
           </div>
         </div>
         <div class="summary-stats">
@@ -119,10 +126,36 @@ function when(ts?: number): string {
                   : l({ zh: '未开始', en: 'not started' })
             }}
           </span>
-          <RouterLink :to="`/chapter/${row.chapter.slug}`" class="ghost-btn small">
+          <RouterLink :to="chapterLocation(row.chapter)" class="ghost-btn small">
             {{ row.state === 'finished' ? t('home.review') : row.state === 'progress' ? t('home.continue') : t('home.start') }}
           </RouterLink>
         </div>
+      </article>
+    </section>
+
+    <section id="quiz-review" class="review-section" aria-labelledby="quiz-review-title">
+      <h2 id="quiz-review-title">{{ l({ zh: '错题本', en: 'Missed questions' }) }}</h2>
+      <p v-if="!reviewGroups.length">{{ l({ zh: '暂时没有待复习的错题。测验答错后，题目会出现在这里。', en: 'No questions to review yet. Questions you miss in a quiz will appear here.' }) }}</p>
+      <article v-for="{ chapter, questions } in reviewGroups" :key="chapter.slug" class="review-group">
+        <header>
+          <h3>{{ l(chapter.title) }}</h3>
+          <RouterLink :to="quizReviewLink(chapter.slug, 'missed')" class="ghost-btn small">
+            {{ l({ zh: '重练本章错题', en: 'Retry this chapter’s missed questions' }) }}
+          </RouterLink>
+        </header>
+        <ul>
+          <li v-for="question in questions" :key="question.id" class="review-question">
+            <p>{{ l(question.q) }}</p>
+            <div class="review-actions">
+              <RouterLink :to="quizReviewLink(chapter.slug, question.id)" class="ghost-btn small">
+                {{ l({ zh: '重练此题', en: 'Retry question' }) }}
+              </RouterLink>
+              <RouterLink :to="{ name: 'chapter', params: { slug: chapter.slug }, hash: `#${experimentAnchor(question.experimentId)}` }" class="ghost-btn small review-experiment">
+                {{ l({ zh: '去对应实验', en: 'Open related experiment' }) }}
+              </RouterLink>
+            </div>
+          </li>
+        </ul>
       </article>
     </section>
 

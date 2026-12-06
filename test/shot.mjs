@@ -15,15 +15,17 @@ import { spawn } from 'node:child_process'
 import { writeFile } from 'node:fs/promises'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+import { join } from 'node:path'
+import { findChromium, tempDirectory } from './chromium.mjs'
 const W = Number(process.argv[2] ?? 390)
 const H = Number(process.argv[3] ?? 844)
 const URL = process.argv[4] ?? 'http://127.0.0.1:5173/#/chapter/pod'
-const OUT = process.argv[5] ?? `/tmp/k8slab-${W}.png`
+const OUT = process.argv[5] ?? join(tempDirectory('k8slab-shot-'), `k8slab-${W}.png`)
+const profile = tempDirectory('k8lab-shot-profile-')
 const PORT = 9300 + (W % 50)
 
 const chrome = spawn(
-  CHROME,
+  findChromium(),
   [
     '--headless=new',
     '--disable-gpu',
@@ -31,10 +33,10 @@ const chrome = spawn(
     '--hide-scrollbars',
     `--window-size=${W},${H}`,
     `--remote-debugging-port=${PORT}`,
-    `--user-data-dir=/tmp/k8shot-${W}-${Date.now()}`,
+    `--user-data-dir=${profile}`,
     'about:blank',
   ],
-  { stdio: 'ignore' },
+  { stdio: 'ignore', windowsHide: true },
 )
 
 let target

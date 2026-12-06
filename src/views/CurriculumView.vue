@@ -9,7 +9,7 @@ const phases = [
   {
     key: 'base',
     title: { zh: '阶段一 · 认识基本对象', en: 'Phase 1 · The basic objects' },
-    desc: { zh: 'Pod、Deployment、Service：先把「东西怎么跑起来、怎么连上」搞清楚。', en: 'Pod, Deployment, Service: how things run and how they get connected.' },
+    desc: { zh: '跟着同一个普通 Web 应用学习 Pod、Deployment 和 Service。每章的第一项实验是入门任务。', en: 'Use one simple web app to learn Pod, Deployment, and Service. Start with the first lab in each chapter.' },
     from: 1,
     to: 3,
   },

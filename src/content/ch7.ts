@@ -1,5 +1,10 @@
-import { cluster, findIngress, findService } from '../sim/cluster'
+import { findIngress, findService, observed } from '../sim/cluster'
 import type { Chapter } from './types'
+
+function observedShopResponse(status: number) {
+  return observed('ingress', (entry) => entry.kind === 'ingress-request' &&
+    entry.scheme === 'http' && entry.host === 'shop.sim.k8slab.io' && entry.path === '/shop' && entry.status === status)
+}
 
 export const chapterIngress: Chapter = {
   slug: 'ingress',
@@ -166,7 +171,7 @@ spec:
         zh: '响应头里有 server: nginx（说明是控制器转发）和 x-served-by（真正的 Pod）。多跑几次会换 Pod。',
         en: 'The response carries server: nginx (the controller forwarded it) and x-served-by (the real Pod). Repeat and the Pod changes.',
       },
-      check: () => cluster.stats.ingressServed,
+      check: () => observedShopResponse(200),
     },
     {
       id: 'wrong-path',
@@ -183,7 +188,7 @@ spec:
         zh: '响应里能看到 nginx 的 404 页面。这时候去看应用的日志会发现什么都没有 —— 因为请求根本没到。',
         en: 'You get nginx\'s 404 page, and the application logs show nothing at all — the request never arrived.',
       },
-      check: () => cluster.stats.sawIngress404,
+      check: () => observedShopResponse(404),
     },
     {
       id: 'ghost-service',
@@ -200,7 +205,7 @@ spec:
         zh: '规则匹配上了（所以不是 404），但下一跳没有 endpoints（所以是 503）。用 get endpoints 对照着看。',
         en: 'The rule matched (so not a 404) but the next hop has no endpoints (so 503). Compare with get endpoints.',
       },
-      check: () => cluster.stats.sawIngress503,
+      check: () => observedShopResponse(503),
     },
     {
       id: 'compare-slb',
@@ -241,6 +246,8 @@ spec:
   ],
   quiz: [
     {
+      id: 'missing-backend',
+      experimentId: 'ghost-service',
       type: 'choice',
       q: {
         zh: '访问 http://shop.sim.k8slab.io/shop 返回 503，说明什么？',
@@ -258,6 +265,8 @@ spec:
       },
     },
     {
+      id: 'ingress-prerequisites',
+      experimentId: 'create-ingress',
       type: 'multi',
       q: {
         zh: '一个 Ingress 要真的把流量送到 Pod，需要同时满足哪些条件？',
@@ -276,6 +285,8 @@ spec:
       },
     },
     {
+      id: 'ingress-request-path',
+      experimentId: 'through-ingress',
       type: 'order',
       q: {
         zh: '把一次「公网请求打到 Pod」的路径按顺序排好。',

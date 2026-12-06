@@ -231,6 +231,8 @@ export const chapterGpu: Chapter = {
   ],
   quiz: [
     {
+      id: 'mig-compatibility',
+      experimentId: 'mismatch',
       type: 'choice',
       q: {
         zh: '一台机器被切成 MIG 切片后，一个申请 nvidia.com/gpu: 1 的 Pod 会怎样？',
@@ -248,6 +250,8 @@ export const chapterGpu: Chapter = {
       },
     },
     {
+      id: 'time-slicing-costs',
+      experimentId: 'timeslice',
       type: 'multi',
       q: {
         zh: '时间切片有哪些代价？',
@@ -266,6 +270,8 @@ export const chapterGpu: Chapter = {
       },
     },
     {
+      id: 'mig-setup-order',
+      experimentId: 'mig-pod',
       type: 'order',
       q: {
         zh: '把「从整卡机器变成 MIG 机器」的正确步骤排序。',

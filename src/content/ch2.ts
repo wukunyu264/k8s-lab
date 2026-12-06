@@ -1,10 +1,10 @@
-import { cluster, findDeployment, podsOfDeployment, rolloutState, runningOfDeployment } from '../sim/cluster'
+import { cluster, findDeployment, observed, podsOfDeployment, rolloutState, runningOfDeployment } from '../sim/cluster'
 import type { Chapter } from './types'
 
 export const chapterDeployment: Chapter = {
   slug: 'deployment',
   index: 2,
-  minutes: 18,
+  minutes: 20,
   title: { zh: 'Deployment：让服务自己站起来', en: 'Deployments: services that stand back up' },
   subtitle: {
     zh: '期望状态、副本数与自愈',
@@ -175,6 +175,17 @@ kubectl rollout history deploy/tenant-a-web -n tenant-a`,
   ],
   experiments: [
     {
+      id: 'web-deployment',
+      title: { zh: '入门 · 保持两个 Web 副本', en: 'Start here · Maintain two web replicas' },
+      goal: { zh: '用 Deployment 管理 web-demo，等两个副本都运行。', en: 'Manage web-demo with a Deployment and wait for both replicas to run.' },
+      commands: ['kubectl apply -f web-demo-deploy.yaml', 'kubectl get deployments'],
+      hint: { zh: '检查 web-demo 的 READY 列是否变成 2/2。', en: 'Check whether READY reaches 2/2 for web-demo.' },
+      check: () => {
+        const deployment = findDeployment('web-demo', 'default')
+        return !!deployment && deployment.replicas === 2 && runningOfDeployment(deployment).length === 2
+      },
+    },
+    {
       id: 'apply-deploy',
       title: { zh: '用 Deployment 要 3 个副本', en: 'Ask for 3 replicas with a Deployment' },
       goal: {
@@ -207,7 +218,8 @@ kubectl rollout history deploy/tenant-a-web -n tenant-a`,
         const d = findDeployment('tenant-a-web', 'tenant-a')
         return (
           !!d &&
-          cluster.stats.ownedPodDeleted &&
+          observed('deployment', (entry) => entry.kind === 'pod-deletion' &&
+            entry.namespace === d.namespace && entry.owner === d.name) &&
           d.replicas === 3 &&
           runningOfDeployment(d).length === 3 &&
           podsOfDeployment(d).length === 3
@@ -285,7 +297,9 @@ kubectl rollout history deploy/tenant-a-web -n tenant-a`,
       },
       check: () => {
         const d = findDeployment('tenant-a-web', 'tenant-a')
-        if (!d || !cluster.stats.rolledBack) return false
+        if (!d || !observed('deployment', (entry) => entry.kind === 'rollout-undo' &&
+          entry.name === d.name && entry.namespace === d.namespace &&
+          entry.createdAt === d.createdAt && entry.revision === d.revision)) return false
         if (d.image.includes('3.0')) return false
         return rolloutState(d).complete
       },
@@ -322,14 +336,16 @@ kubectl rollout history deploy/tenant-a-web -n tenant-a`,
       },
       check: () => {
         const d = findDeployment('tenant-a-web', 'tenant-a')
-        const leftovers = cluster.pods.filter((p) => p.owner === 'tenant-a-web')
-        // require an actual delete: an empty cluster must not satisfy this
-        return cluster.stats.deploymentDeletes > 0 && !d && leftovers.length === 0
+        const leftovers = cluster.pods.some((p) => p.owner === 'tenant-a-web' && p.namespace === 'tenant-a')
+        return !d && !leftovers && observed('deployment', (entry) => entry.kind === 'deployment-deletion' &&
+          entry.name === 'tenant-a-web' && entry.namespace === 'tenant-a')
       },
     },
   ],
   quiz: [
     {
+      id: 'replica-recovery',
+      experimentId: 'self-heal',
       type: 'choice',
       q: {
         zh: 'Deployment 的 replicas 是 4。你手动删掉其中一个 Pod，10 秒后集群里是什么状态？',
@@ -350,6 +366,8 @@ kubectl rollout history deploy/tenant-a-web -n tenant-a`,
       },
     },
     {
+      id: 'replica-capacity',
+      experimentId: 'over-capacity',
       type: 'choice',
       q: {
         zh: '副本数设成 20，每个要 1 张卡，而整个卡池只有 16 张。最终会发生什么？',

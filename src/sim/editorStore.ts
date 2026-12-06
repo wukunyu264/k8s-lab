@@ -38,15 +38,24 @@ function load(): string {
 export const editorYaml = ref<string>(load())
 export const editorError = ref<{ line: number; message: string } | null>(null)
 export const editorDirty = ref(false)
+let courseYaml = editorYaml.value
+let editingChallenge = false
 
 watch(editorYaml, (value) => {
   editorDirty.value = true
+  if (editingChallenge) return
+  courseYaml = value
   try {
     localStorage.setItem(STORAGE_KEY, value)
   } catch {
     /* ignore */
   }
-})
+}, { flush: 'sync' })
+
+export function switchEditorWorkspace(challengeYaml?: string) {
+  editingChallenge = challengeYaml !== undefined
+  setEditorYaml(challengeYaml ?? courseYaml)
+}
 
 export interface EditorApplyResult {
   ok: boolean

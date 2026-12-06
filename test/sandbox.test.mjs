@@ -8,9 +8,7 @@
  * `node sandbox/check.mjs`.
  */
 import assert from 'node:assert/strict'
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import './kubectl-stub.mjs'
 
 const failures = []
 function check(name, fn) {
@@ -27,25 +25,7 @@ function check(name, fn) {
 /* stub kubectl                                                               */
 /* -------------------------------------------------------------------------- */
 
-const dir = mkdtempSync(join(tmpdir(), 'k8slab-stub-'))
-const stubPath = join(dir, 'kubectl')
-writeFileSync(
-  stubPath,
-  `#!/bin/sh
-case "$*" in
-  *"version --client"*) echo '{"clientVersion":{"gitVersion":"v1.31.0-stub"}}'; exit 0 ;;
-  *"--raw /version"*)   echo '{"gitVersion":"v1.31.2-stub"}'; exit 0 ;;
-  *"current-context"*)  echo 'kind-k8slab'; exit 0 ;;
-  *"get namespace k8slab"*) echo 'k8slab'; exit 0 ;;
-  *"fail-me"*)          echo 'simulated failure' >&2; exit 1 ;;
-  *"apply -f -"*)       echo 'deployment.apps/web created'; exit 0 ;;
-  *) echo "STUB $*"; exit 0 ;;
-esac
-`,
-)
-chmodSync(stubPath, 0o755)
 
-process.env.K8SLAB_KUBECTL = stubPath
 process.env.K8SLAB_NAMESPACE = 'k8slab'
 
 const { validateCommand, validateManifest, server, NAMESPACE } = await import('../sandbox/server.mjs')

@@ -6,6 +6,8 @@
 
 > A bilingual, browser-only Kubernetes course. Every concept ships with an analogy, an animation, and a hands-on experiment against a simulated cluster — real `kubectl` syntax, nothing to install.
 
+[在线体验 · Live demo](https://wukunyu264.github.io/k8s-lab/) · [Service 排障 · Service challenge](https://wukunyu264.github.io/k8s-lab/#/challenge/service-selector) · [GPU 排障 · GPU challenge](https://wukunyu264.github.io/k8s-lab/#/challenge/gpu-mig)
+
 ![首页](docs/screenshots/home.png)
 
 ---

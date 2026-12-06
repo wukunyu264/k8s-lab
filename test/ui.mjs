@@ -916,7 +916,7 @@ spec:
   check(
     'status shows as not connected',
     await waitFor(
-      `/未连接|Not connected/.test(document.querySelector('.status-title')?.innerText ?? '')`,
+      `/^(未连接|Not connected)$/.test(document.querySelector('.status-title')?.textContent.trim() ?? '')`,
       8000,
     ),
   )
